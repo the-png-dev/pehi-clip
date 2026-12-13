@@ -1,3 +1,4 @@
+import { useI18n } from "../i18n";
 import { cn } from "../lib/cn";
 
 export function ScoreRing({
@@ -12,6 +13,7 @@ export function ScoreRing({
   className?: string;
 }) {
   const clamped = Math.max(0, Math.min(100, score));
+  const { t } = useI18n();
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
   const color = clamped >= 80 ? "#F7B541" : clamped >= 60 ? "#F4F2EC" : "#8F8F99";
@@ -19,7 +21,7 @@ export function ScoreRing({
     <div
       className={cn("relative shrink-0", className)}
       style={{ width: size, height: size }}
-      title={`Score de potentiel : ${Math.round(clamped)}/100`}
+      title={t("score.title", { score: Math.round(clamped) })}
     >
       <svg width={size} height={size} className="-rotate-90">
         <circle

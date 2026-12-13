@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  Languages,
   Loader2,
   Music2,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { OAuthCard } from "../components/OAuthCard";
 import { ErrorBox, PageHeader } from "../components/PageHeader";
 import { Button } from "../components/ui/button";
@@ -22,6 +24,7 @@ import { Card } from "../components/ui/card";
 import { Input } from "../components/ui/input";
 import { Skeleton } from "../components/ui/progress";
 import { Select } from "../components/ui/select";
+import { useI18n } from "../i18n";
 import { api, type AiPatch, type AiSettings, type DoctorPayload } from "../lib/api";
 import { cn } from "../lib/cn";
 
@@ -55,6 +58,7 @@ function fromAi(ai: AiSettings): AiForm {
 }
 
 function AiConfigCard({ ai }: { ai: AiSettings }) {
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const [form, setForm] = useState<AiForm>(() => fromAi(ai));
   const [models, setModels] = useState<string[]>([]);
@@ -73,6 +77,11 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
   const provider = ai.providers.find((item) => item.id === form.provider);
   const isMock = form.provider === "mock";
   const isCustom = form.provider === "custom";
+  const providerLabel = (item: AiSettings["providers"][number]) => {
+    const key = `settings.provider.${item.id}`;
+    const value = t(key);
+    return value === key ? item.label : value;
+  };
 
   const payload = (): AiPatch => ({
     provider: form.provider,
@@ -92,11 +101,11 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
     onSuccess: (result) => {
       setFeedback(
         result.ai.configured
-          ? {
-              ok: true,
-              text: "Configuration enregistrée. Elle s'appliquera à la prochaine analyse.",
-            }
-          : { ok: false, text: result.ai.error || "Configuration incomplète." },
+          ? { ok: true, text: t("settings.ai.feedback.saved") }
+          : {
+              ok: false,
+              text: result.ai.error || t("settings.ai.feedback.incomplete"),
+            },
       );
       setForm((current) => ({ ...current, api_key: "", clear_key: false }));
       refresh();
@@ -110,8 +119,11 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
       setFeedback({
         ok: result.ok,
         text: result.ok
-          ? `Connexion acceptée — ${result.provider} / ${result.model}`
-          : result.detail || "Connexion refusée.",
+          ? t("settings.ai.feedback.testOk", {
+              provider: result.provider,
+              model: result.model,
+            })
+          : result.detail || t("settings.ai.feedback.testRefused"),
       }),
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
   });
@@ -122,7 +134,12 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
       setModels(result.models);
       setFeedback({
         ok: true,
-        text: `${result.models.length} modèle(s) trouvé(s) chez ${result.provider}.`,
+        text: t(
+          result.models.length === 1
+            ? "settings.ai.feedback.modelsOne"
+            : "settings.ai.feedback.modelsMany",
+          { n: result.models.length, provider: result.provider },
+        ),
       });
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -131,7 +148,7 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
   const reset = useMutation({
     mutationFn: () => api.resetAi(),
     onSuccess: () => {
-      setFeedback({ ok: true, text: "Configuration du .env restaurée." });
+      setFeedback({ ok: true, text: t("settings.ai.feedback.reset") });
       refresh();
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -144,7 +161,7 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
       setConfirmClear(false);
       setFeedback({
         ok: false,
-        text: "Clé supprimée. L'analyse restera bloquée jusqu'à une nouvelle clé.",
+        text: t("settings.ai.feedback.keyDeleted"),
       });
       refresh();
     },
@@ -170,8 +187,8 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
   return (
     <Card
       icon={<Sparkles size={15} />}
-      title="Intelligence"
-      hint="Fournisseur, modèle et clé API — modifiables sans redémarrer."
+      title={t("settings.ai.title")}
+      hint={t("settings.ai.hint")}
       className="md:col-span-2"
     >
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -184,13 +201,20 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
           )}
         >
           <span className="h-1.5 w-1.5 rounded-full bg-current" />
-          {ai.configured ? "Configuration complète" : "Configuration incomplète"}
+          {ai.configured ? t("settings.ai.configured") : t("settings.ai.incomplete")}
         </span>
         <span className="text-dim">
-          Source : {ai.source === "database" ? "application" : ".env"}
+          {t("settings.ai.source", {
+            source:
+              ai.source === "database"
+                ? t("settings.ai.sourceApp")
+                : t("settings.ai.sourceEnv"),
+          })}
         </span>
         {ai.api_key_set ? (
-          <span className="mono-num text-dim">clé {ai.api_key_hint}</span>
+          <span className="mono-num text-dim">
+            {t("settings.ai.key", { hint: ai.api_key_hint })}
+          </span>
         ) : null}
       </div>
 
@@ -202,17 +226,18 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">
-          <span className="text-[13px] font-medium text-text/90">Fournisseur</span>
+          <span className="text-[13px] font-medium text-text/90">
+            {t("settings.ai.provider")}
+          </span>
           <Select
             value={form.provider}
             onValueChange={changeProvider}
-            options={ai.providers.map((item) => ({ value: item.id, label: item.label }))}
-            ariaLabel="Fournisseur d'IA"
+            options={ai.providers.map((item) => ({ value: item.id, label: providerLabel(item) }))}
+            ariaLabel={t("settings.ai.provider")}
           />
           {isCustom ? (
             <p className="text-[10.5px] leading-relaxed text-dim">
-              N'importe quel endpoint OpenAI-compatible : OpenRouter, Groq, Ollama,
-              LM Studio, vLLM…
+              {t("settings.ai.providerHint")}
             </p>
           ) : null}
         </div>
@@ -220,14 +245,16 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
         {!isMock ? (
           <div className="space-y-2">
             <div className="flex items-baseline justify-between gap-3">
-              <span className="text-[13px] font-medium text-text/90">Modèle</span>
+              <span className="text-[13px] font-medium text-text/90">
+                {t("settings.ai.model")}
+              </span>
               <button
                 type="button"
                 onClick={() => listModels.mutate()}
                 disabled={listModels.isPending}
                 className="text-[10.5px] text-amber underline-offset-4 hover:underline disabled:opacity-50"
               >
-                {listModels.isPending ? "Chargement…" : "Charger les modèles"}
+                {listModels.isPending ? t("settings.ai.loading") : t("settings.ai.loadModels")}
               </button>
             </div>
             <Input
@@ -236,7 +263,7 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
               onChange={(event) =>
                 setForm((current) => ({ ...current, model: event.target.value }))
               }
-              placeholder={provider?.default_model || "ex. deepseek-chat"}
+              placeholder={provider?.default_model || t("settings.ai.modelPlaceholder")}
               autoComplete="off"
             />
             <datalist id="ai-model-options">
@@ -246,7 +273,12 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
             </datalist>
             {models.length > 0 ? (
               <p className="text-[10px] text-dim">
-                {models.length} modèle(s) disponibles dans la liste.
+                {t(
+                  models.length === 1
+                    ? "settings.ai.modelsFoundOne"
+                    : "settings.ai.modelsFoundMany",
+                  { n: models.length },
+                )}
               </p>
             ) : null}
           </div>
@@ -254,7 +286,9 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
 
         {isCustom ? (
           <label className="space-y-2 sm:col-span-2">
-            <span className="text-[13px] font-medium text-text/90">URL de base</span>
+            <span className="text-[13px] font-medium text-text/90">
+              {t("settings.ai.baseUrl")}
+            </span>
             <Input
               value={form.base_url}
               onChange={(event) =>
@@ -269,7 +303,9 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
         {!isMock ? (
           <div className="space-y-2 sm:col-span-2">
             <div className="flex items-baseline justify-between gap-3">
-              <span className="text-[13px] font-medium text-text/90">Clé API</span>
+              <span className="text-[13px] font-medium text-text/90">
+                {t("settings.ai.apiKey")}
+              </span>
               {ai.api_key_set ? (
                 <button
                   type="button"
@@ -282,7 +318,9 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
                     confirmClear ? "text-coral" : "text-dim",
                   )}
                 >
-                  {confirmClear ? "Confirmer la suppression" : "Supprimer la clé"}
+                  {confirmClear
+                    ? t("settings.ai.confirmDelete")
+                    : t("settings.ai.deleteKey")}
                 </button>
               ) : null}
             </div>
@@ -299,19 +337,17 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
               }
               placeholder={
                 ai.api_key_set
-                  ? `Clé enregistrée (${ai.api_key_hint}) — laisser vide pour la conserver`
+                  ? t("settings.ai.keyStored", { hint: ai.api_key_hint })
                   : provider?.key_required
-                    ? "sk-…"
-                    : "optionnelle pour un endpoint local"
+                    ? t("settings.ai.keyPlaceholder")
+                    : t("settings.ai.keyOptional")
               }
             />
-            <p className="text-[10px] leading-relaxed text-dim">
-              Stockée localement dans data/pehi.sqlite, jamais renvoyée par l'API.
-            </p>
+            <p className="text-[10px] leading-relaxed text-dim">{t("settings.ai.keyNote")}</p>
           </div>
         ) : (
           <p className="text-[11px] leading-relaxed text-dim sm:col-span-2">
-            Mode hors-ligne : analyse heuristique locale, aucun appel réseau ni clé.
+            {t("settings.ai.offline")}
           </p>
         )}
       </div>
@@ -324,7 +360,7 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
           disabled={save.isPending || !form.provider}
         >
           {save.isPending ? <Loader2 size={13} className="animate-spin" /> : null}
-          Enregistrer
+          {t("settings.ai.save")}
         </Button>
         <Button
           variant="secondary"
@@ -333,7 +369,7 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
           disabled={test.isPending}
         >
           {test.isPending ? <Loader2 size={13} className="animate-spin" /> : null}
-          Tester la connexion
+          {t("settings.ai.test")}
         </Button>
         <Button
           variant="ghost"
@@ -341,7 +377,7 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
           onClick={() => reset.mutate()}
           disabled={reset.isPending}
         >
-          Revenir au .env
+          {t("settings.ai.reset")}
         </Button>
       </div>
 
@@ -357,17 +393,15 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
       ) : null}
 
       <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
-        Une configuration enregistrée ici remplace celle du .env. Elle est lue au
-        début de chaque analyse : pas besoin de redémarrer le serveur.
-        {provider?.id === "opencode-go"
-          ? " OpenCode Go facture les tokens de raisonnement : le client les désactive (reasoning_effort: none)."
-          : ""}
+        {t("settings.ai.note")}
+        {provider?.id === "opencode-go" ? t("settings.ai.opencodeNote") : ""}
       </p>
     </Card>
   );
 }
 
 export default function SettingsPage() {
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
   const doctor = useQuery({ queryKey: ["doctor"], queryFn: () => api.doctor() });
@@ -387,9 +421,15 @@ export default function SettingsPage() {
       source.state === "connected"
         ? {
             ok: true,
-            text: `Compte ${source.platform} connecté${channel ? ` — ${channel}` : ""}.`,
+            text: t("settings.notice.connected", {
+              platform: source.platform,
+              account: channel ? ` — ${channel}` : "",
+            }),
           }
-        : { ok: false, text: message || `Connexion ${source.platform} interrompue.` },
+        : {
+            ok: false,
+            text: message || t("settings.notice.interrupted", { platform: source.platform }),
+          },
     );
     const next = new URLSearchParams(searchParams);
     next.delete("youtube");
@@ -397,7 +437,7 @@ export default function SettingsPage() {
     next.delete("message");
     next.delete("channel");
     setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, t]);
 
   const recheck = useMutation({
     mutationFn: () => api.doctor(true),
@@ -425,12 +465,20 @@ export default function SettingsPage() {
   const data = settings.data;
   const checks = doctor.data?.checks ?? [];
 
+  const presetLabels = data.subtitle_presets_detail?.length
+    ? data.subtitle_presets_detail.map((preset) => {
+        const key = `preset.${preset.id}.label`;
+        const value = t(key);
+        return value === key ? preset.label : value;
+      })
+    : data.subtitle_presets;
+
   return (
     <div className="space-y-7">
       <PageHeader
-        eyebrow="Réglages"
-        title="Ce qui fait tourner le studio."
-        subtitle="Tout est local, sauf l'analyse sémantique. Les clés restent sur la machine : .env ou stockage local, jamais dans le code."
+        eyebrow={t("settings.eyebrow")}
+        title={t("settings.title")}
+        subtitle={t("settings.subtitle")}
         actions={
           <Button
             variant="secondary"
@@ -443,7 +491,7 @@ export default function SettingsPage() {
             ) : (
               <RefreshCw size={13} />
             )}
-            Vérifier maintenant
+            {t("settings.check")}
           </Button>
         }
       />
@@ -462,18 +510,34 @@ export default function SettingsPage() {
       ) : null}
 
       <div className="grid gap-4 md:grid-cols-2">
+        <Card
+          icon={<Languages size={15} />}
+          title={t("settings.language.title")}
+          hint={t("settings.language.hint")}
+          className="md:col-span-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-[13px] text-muted">{t("settings.language.label")}</span>
+            <LanguageSwitcher />
+          </div>
+          <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
+            {t("settings.language.note")}
+          </p>
+        </Card>
+
         <AiConfigCard ai={data.ai} />
 
         <OAuthCard
           icon={<Youtube size={15} />}
-          title="Publication YouTube"
-          hint="Envoi et programmation via l'API YouTube Data v3 (OAuth Google)."
+          title={t("oauth.youtube.title")}
+          hint={t("oauth.youtube.hint")}
           settings={data.publications.youtube}
-          idLabel="Identifiant client"
-          idPlaceholder="…apps.googleusercontent.com"
-          secretPlaceholder="GOCSPX-…"
-          redirectHint="À déclarer à l'identique dans Google Cloud Console → Identifiants → URI de redirection autorisés. Ajoutez aussi votre compte comme utilisateur de test tant que l'application n'est pas vérifiée."
-          note="Créez un projet sur console.cloud.google.com, activez « YouTube Data API v3 », puis un identifiant OAuth de type application Web avec l'URI ci-dessus. Le quota par défaut (10 000 unités/jour, 1 600 par envoi) limite à environ 6 publications par jour. En mode « test », Google expire le refresh token au bout de 7 jours : passez l'application en production pour éviter une reconnexion hebdomadaire."
+          connectName="YouTube"
+          idLabel={t("oauth.youtube.idLabel")}
+          idPlaceholder={t("oauth.youtube.idPlaceholder")}
+          secretPlaceholder={t("oauth.youtube.secretPlaceholder")}
+          redirectHint={t("oauth.youtube.redirectHint")}
+          note={t("oauth.youtube.note")}
           onSave={(body) => api.updateYoutube(body)}
           onReset={(forget) => api.resetYoutube(forget)}
           onAuthUrl={api.youtubeAuthUrl}
@@ -481,14 +545,15 @@ export default function SettingsPage() {
 
         <OAuthCard
           icon={<Music2 size={15} />}
-          title="Publication TikTok"
-          hint="Login Kit + Content Posting API v2 (OAuth PKCE)."
+          title={t("oauth.tiktok.title")}
+          hint={t("oauth.tiktok.hint")}
           settings={data.publications.tiktok}
-          idLabel="Client key"
-          idPlaceholder="aw…"
-          secretPlaceholder="Secret client TikTok"
-          redirectHint="À enregistrer dans TikTok for Developers → Login Kit → Redirect URI. TikTok exige en général une URL HTTPS : utilisez TIKTOK_REDIRECT_URI avec un tunnel (Cloudflare, ngrok…) si Pehi-Clip reste en local."
-          note="Ajoutez les produits « Login Kit » et « Content Posting API » à votre application TikTok, puis les scopes user.info.basic, video.upload et video.publish. Une application non auditée ne peut publier qu'en privé (SELF_ONLY) en mode direct ; le mode brouillon dépose la vidéo dans la boîte de réception TikTok, où vous finalisez la publication."
+          connectName="TikTok"
+          idLabel={t("oauth.tiktok.idLabel")}
+          idPlaceholder={t("oauth.tiktok.idPlaceholder")}
+          secretPlaceholder={t("oauth.tiktok.secretPlaceholder")}
+          redirectHint={t("oauth.tiktok.redirectHint")}
+          note={t("oauth.tiktok.note")}
           onSave={(body) =>
             api.updateTiktok({
               client_key: body.client_id,
@@ -501,54 +566,50 @@ export default function SettingsPage() {
 
         <Card
           icon={<Subtitles size={15} />}
-          title="Transcription"
-          hint="Whisper tourne en local, sans envoi d'audio."
+          title={t("settings.whisper.title")}
+          hint={t("settings.whisper.hint")}
         >
-          <Row label="Modèle" value={data.whisper.model} />
-          <Row label="Device" value={`${data.whisper.device} · ${data.whisper.compute_type}`} />
+          <Row label={t("settings.whisper.model")} value={data.whisper.model} />
           <Row
-            label="Téléchargé"
+            label={t("settings.whisper.device")}
+            value={`${data.whisper.device} · ${data.whisper.compute_type}`}
+          />
+          <Row
+            label={t("settings.whisper.downloaded")}
             value={
               data.whisper.downloaded
-                ? `oui — ${data.whisper.size_mb} Mo`
-                : "au premier usage"
+                ? t("settings.whisper.downloadedYes", { size: data.whisper.size_mb })
+                : t("settings.whisper.firstUse")
             }
           />
-          <Row label="Cache" value="par empreinte du fichier" />
+          <Row label={t("settings.whisper.cache")} value={t("settings.whisper.cacheValue")} />
           <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
-            Pour changer de modèle, modifie WHISPER_MODEL dans .env puis relance
-            l'API. `small` est le compromis retenu sur ce Mac ; `medium` améliore le
-            français mais double le temps.
+            {t("settings.whisper.note")}
           </p>
         </Card>
 
         <Card
           icon={<Cpu size={15} />}
-          title="Montage"
-          hint="Une seule passe ffmpeg par clip."
+          title={t("settings.edit.title")}
+          hint={t("settings.edit.hint")}
         >
-          <Row label="Formats" value={data.aspects.join(" · ")} />
-          <Row label="Durée" value={`${data.clip_min_s} – ${data.clip_max_s} s`} />
+          <Row label={t("settings.edit.formats")} value={data.aspects.join(" · ")} />
           <Row
-            label="Sous-titres"
-            value={
-              data.subtitle_presets_detail?.length
-                ? data.subtitle_presets_detail.map((preset) => preset.label).join(" · ")
-                : data.subtitle_presets.join(" · ")
-            }
+            label={t("settings.edit.duration")}
+            value={`${data.clip_min_s} – ${data.clip_max_s} s`}
           />
-          <Row label="Police" value={data.defaults.font} />
-          <Row label="Passages max" value={String(data.max_moments)} />
+          <Row label={t("settings.edit.subtitles")} value={presetLabels.join(" · ")} />
+          <Row label={t("settings.edit.font")} value={data.defaults.font} />
+          <Row label={t("settings.edit.maxMoments")} value={String(data.max_moments)} />
           <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
-            Le recadrage `auto` détecte le visage (OpenCV) et lisse la trajectoire ;
-            sans visage, l'image entière reste visible sur un fond flou.
+            {t("settings.edit.note")}
           </p>
         </Card>
 
         <Card
           icon={<Database size={15} />}
-          title="Diagnostic"
-          hint="ffmpeg, IA, Whisper et espace disque."
+          title={t("settings.diagnostic.title")}
+          hint={t("settings.diagnostic.hint")}
         >
           {doctor.isPending ? (
             <div className="space-y-2">
@@ -579,17 +640,17 @@ export default function SettingsPage() {
       <div className="grid gap-4 md:grid-cols-[1.2fr_0.8fr]">
         <Card
           icon={<Terminal size={15} />}
-          title="Commandes utiles"
-          hint="Le même moteur, sans passer par l'interface."
+          title={t("settings.commands.title")}
+          hint={t("settings.commands.hint")}
         >
           <div className="space-y-2 font-mono text-[11px] leading-relaxed text-muted">
             {[
-              ["uv run pehi serve", "API + worker + build React"],
-              ["uv run pehi work", "worker seul, si l'API tourne ailleurs"],
-              ["uv run pehi analyze <vidéo>", "pipeline complet en ligne de commande"],
-              ["uv run pehi render <projet> --all", "monter tous les passages"],
-              ["uv run pehi doctor", "diagnostic sans navigateur"],
-              ["cd web && npm run dev", "interface en mode développement"],
+              ["uv run pehi serve", t("settings.commands.serve")],
+              ["uv run pehi work", t("settings.commands.work")],
+              ["uv run pehi analyze <video>", t("settings.commands.analyze")],
+              ["uv run pehi render <project> --all", t("settings.commands.render")],
+              ["uv run pehi doctor", t("settings.commands.doctor")],
+              ["cd web && npm run dev", t("settings.commands.dev")],
             ].map(([command, detail]) => (
               <div key={command} className="rounded-lg border border-line-soft bg-ink/60 px-3 py-2">
                 <p className="text-text">{command}</p>
@@ -601,17 +662,14 @@ export default function SettingsPage() {
 
         <Card
           icon={<Database size={15} />}
-          title="Données locales"
-          hint="Rien ne quitte la machine sauf la transcription envoyée au modèle."
+          title={t("settings.data.title")}
+          hint={t("settings.data.hint")}
         >
-          <Row label="Dossier" value={data.data_dir} />
-          <Row label="Base" value="data/pehi.sqlite (WAL)" />
-          <Row label="Médias" value="data/media · data/clips" />
-          <Row label="Caches" value="transcriptions, posters" />
-          <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
-            `uv run pehi clean` vide les caches. `--all` supprime aussi les vidéos et
-            clips, sans toucher à la base.
-          </p>
+          <Row label={t("settings.data.folder")} value={data.data_dir} />
+          <Row label={t("settings.data.database")} value={t("settings.data.databaseValue")} />
+          <Row label={t("settings.data.media")} value={t("settings.data.mediaValue")} />
+          <Row label={t("settings.data.caches")} value={t("settings.data.cachesValue")} />
+          <p className="mt-3 text-[10.5px] leading-relaxed text-dim">{t("settings.data.note")}</p>
         </Card>
       </div>
     </div>

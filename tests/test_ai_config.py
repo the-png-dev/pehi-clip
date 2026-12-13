@@ -79,12 +79,12 @@ def test_cle_effacee_ne_reprend_pas_celle_du_env(settings: Settings, conn) -> No
         base_url="",
         clear_api_key=True,
     )
-    with pytest.raises(ConfigError, match="clé API requise"):
+    with pytest.raises(ConfigError, match="API key required"):
         ai_config.resolve(settings, conn)
     describe = ai_config.describe(settings, conn)
     assert describe["configured"] is False
     assert describe["api_key_set"] is False
-    assert "clé" in describe["error"]
+    assert "key" in describe["error"].lower()
 
 
 def test_fournisseur_custom_sans_cle_pour_un_endpoint_local(settings: Settings, conn) -> None:

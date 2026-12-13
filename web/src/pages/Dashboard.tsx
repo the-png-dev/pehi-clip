@@ -6,6 +6,7 @@ import { EmptyState, ErrorBox, PageHeader } from "../components/PageHeader";
 import { StatusPill } from "../components/StatusPill";
 import { buttonVariants } from "../components/ui/button";
 import { Skeleton } from "../components/ui/progress";
+import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { cn } from "../lib/cn";
 import { compactDuration, duration, relativeDate } from "../lib/format";
@@ -30,6 +31,7 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
 }
 
 export default function Dashboard() {
+  const { t } = useI18n();
   const query = useQuery({ queryKey: ["projects"], queryFn: api.projects });
 
   if (query.isPending) {
@@ -51,18 +53,18 @@ export default function Dashboard() {
   return (
     <div className="space-y-10">
       <PageHeader
-        eyebrow="Studio de découpe"
+        eyebrow={t("dashboard.eyebrow")}
         title={
           <>
-            Découper, c'est facile.
+            {t("dashboard.titleA")}
             <br />
-            <em className="text-amber">Comprendre</em>, c'est le métier.
+            <em className="text-amber">{t("dashboard.titleEm")}</em>{t("dashboard.titleB")}
           </>
         }
-        subtitle="Pehi-Clip lit la transcription, repère les passages qui tiennent debout, puis les monte. Tu valides : rien ne part en ligne sans toi."
+        subtitle={t("dashboard.subtitle")}
         actions={
           <Link to="/new" className={buttonVariants({ variant: "primary", size: "lg" })}>
-            <Plus size={15} /> Nouveau projet
+            <Plus size={15} /> {t("dashboard.newProject")}
           </Link>
         }
       />
@@ -72,15 +74,13 @@ export default function Dashboard() {
           <div className="relative p-7 sm:p-9">
             <div className="flex items-center gap-2 text-[11px] text-muted">
               <Sparkles size={13} className="text-amber" />
-              Analyse locale + DeepSeek
+              {t("dashboard.analysis")}
             </div>
             <p className="mt-5 max-w-md font-display text-[27px] leading-[1.22] text-text sm:text-[30px]">
-              Un live de quatre heures ne part jamais en un seul appel. On le découpe
-              en blocs, on comprend chaque bloc, puis on compare.
+              {t("dashboard.heroTitle")}
             </p>
             <p className="mt-4 max-w-sm text-[12.5px] leading-relaxed text-dim">
-              La valeur ne réside pas dans la capacité à couper une vidéo — mais à savoir
-              quelles parties méritent d'être coupées.
+              {t("dashboard.heroBody")}
             </p>
           </div>
           <div className="flex h-20 items-end gap-[3px] px-7 pb-6 opacity-60 sm:px-9" aria-hidden>
@@ -98,13 +98,28 @@ export default function Dashboard() {
         </div>
 
         <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[18px] border border-line-soft bg-line-soft">
-          <Stat label="Projets" value={String(stats.projects)} hint={`${ready} prêts`} />
-          <Stat label="Analysé" value={compactDuration(stats.total_duration)} />
-          <Stat label="Passages" value={String(stats.moments)} hint="repérés" />
           <Stat
-            label="Clips"
+            label={t("dashboard.stat.projects")}
+            value={String(stats.projects)}
+            hint={t("dashboard.stat.projectsHint", { n: ready })}
+          />
+          <Stat
+            label={t("dashboard.stat.analyzed")}
+            value={compactDuration(stats.total_duration)}
+          />
+          <Stat
+            label={t("dashboard.stat.moments")}
+            value={String(stats.moments)}
+            hint={t("dashboard.stat.momentsHint")}
+          />
+          <Stat
+            label={t("dashboard.stat.clips")}
             value={String(stats.clips_ready)}
-            hint={stats.clips > stats.clips_ready ? `sur ${stats.clips}` : "prêts"}
+            hint={
+              stats.clips > stats.clips_ready
+                ? t("dashboard.stat.clipsHintOf", { n: stats.clips })
+                : t("dashboard.stat.clipsHintReady")
+            }
           />
         </div>
       </section>
@@ -112,25 +127,27 @@ export default function Dashboard() {
       <section>
         <div className="flex items-end justify-between gap-4">
           <div>
-            <h2 className="font-display text-[26px] leading-none">Projets récents</h2>
+            <h2 className="font-display text-[26px] leading-none">{t("dashboard.recent")}</h2>
             <p className="mt-2 text-[11px] text-dim">
               {stats.processing > 0
-                ? `${stats.processing} traitement${stats.processing > 1 ? "s" : ""} en cours`
-                : "Tous les traitements sont au repos"}
+                ? stats.processing > 1
+                  ? t("dashboard.processingMany", { n: stats.processing })
+                  : t("dashboard.processingOne", { n: stats.processing })
+                : t("dashboard.idle")}
             </p>
           </div>
-          <span className="eyebrow">{stats.projects} au total</span>
+          <span className="eyebrow">{t("dashboard.total", { n: stats.projects })}</span>
         </div>
 
         <div className="mt-4">
           {projects.length === 0 ? (
             <EmptyState
               icon={<Plus size={18} />}
-              title="Aucun projet pour l'instant"
-              description="Importe un live, un podcast ou une interview. La première analyse prend le temps de la transcription, puis tout s'enchaîne."
+              title={t("dashboard.empty.title")}
+              description={t("dashboard.empty.body")}
               action={
                 <Link to="/new" className={buttonVariants({ variant: "primary" })}>
-                  Importer une vidéo
+                  {t("dashboard.empty.action")}
                 </Link>
               }
             />
@@ -152,7 +169,7 @@ export default function Dashboard() {
                         />
                       ) : (
                         <div className="grid h-full w-full place-items-center text-[10px] text-dim">
-                          vidéo
+                          {t("dashboard.videoFallback")}
                         </div>
                       )}
                     </div>
@@ -174,14 +191,18 @@ export default function Dashboard() {
                         <p className="mono-num text-[13px] text-text">
                           {project.moments_count ?? 0}
                         </p>
-                        <p className="text-[9px] uppercase tracking-wider text-dim">passages</p>
+                        <p className="text-[9px] uppercase tracking-wider text-dim">
+                          {t("dashboard.momentsLabel")}
+                        </p>
                       </div>
                       <div className="text-right">
                         <p className="mono-num text-[13px] text-text">
                           {project.clips_ready ?? 0}
                           <span className="text-dim">/{project.clips_count ?? 0}</span>
                         </p>
-                        <p className="text-[9px] uppercase tracking-wider text-dim">clips</p>
+                        <p className="text-[9px] uppercase tracking-wider text-dim">
+                          {t("dashboard.clipsLabel")}
+                        </p>
                       </div>
                     </div>
                     <ArrowRight

@@ -1,23 +1,27 @@
+import { useI18n } from "../i18n";
 import { cn } from "../lib/cn";
 
-const MAP: Record<string, { label: string; className: string; pulse?: boolean }> = {
-  queued: { label: "En file", className: "text-muted border-line bg-raised", pulse: true },
-  processing: { label: "Traitement", className: "text-amber border-amber/30 bg-amber/10", pulse: true },
-  running: { label: "En cours", className: "text-amber border-amber/30 bg-amber/10", pulse: true },
-  rendering: { label: "Rendu", className: "text-amber border-amber/30 bg-amber/10", pulse: true },
-  ready: { label: "Prêt", className: "text-mint border-mint/30 bg-mint/10" },
-  done: { label: "Terminé", className: "text-mint border-mint/30 bg-mint/10" },
-  draft: { label: "Brouillon", className: "text-muted border-line bg-raised" },
-  failed: { label: "Échec", className: "text-coral border-coral/30 bg-coral/10" },
-  cancelled: { label: "Annulé", className: "text-dim border-line bg-raised" },
-  uploading: { label: "Envoi", className: "text-amber border-amber/30 bg-amber/10", pulse: true },
-  uploaded: { label: "Brouillon prêt", className: "text-mint border-mint/30 bg-mint/10" },
-  scheduled: { label: "Programmée", className: "text-amber border-amber/30 bg-amber/10" },
-  published: { label: "Publiée", className: "text-mint border-mint/30 bg-mint/10" },
+const MAP: Record<string, { className: string; pulse?: boolean }> = {
+  queued: { className: "text-muted border-line bg-raised", pulse: true },
+  processing: { className: "text-amber border-amber/30 bg-amber/10", pulse: true },
+  running: { className: "text-amber border-amber/30 bg-amber/10", pulse: true },
+  rendering: { className: "text-amber border-amber/30 bg-amber/10", pulse: true },
+  ready: { className: "text-mint border-mint/30 bg-mint/10" },
+  done: { className: "text-mint border-mint/30 bg-mint/10" },
+  draft: { className: "text-muted border-line bg-raised" },
+  failed: { className: "text-coral border-coral/30 bg-coral/10" },
+  cancelled: { className: "text-dim border-line bg-raised" },
+  uploading: { className: "text-amber border-amber/30 bg-amber/10", pulse: true },
+  uploaded: { className: "text-mint border-mint/30 bg-mint/10" },
+  scheduled: { className: "text-amber border-amber/30 bg-amber/10" },
+  published: { className: "text-mint border-mint/30 bg-mint/10" },
 };
 
 export function StatusPill({ status, className }: { status: string; className?: string }) {
+  const { t } = useI18n();
   const meta = MAP[status] ?? MAP.draft;
+  const key = `status.${status}`;
+  const label = t(key);
   return (
     <span
       className={cn(
@@ -32,7 +36,7 @@ export function StatusPill({ status, className }: { status: string; className?: 
           meta.pulse ? "animate-pulse-soft" : "",
         )}
       />
-      {meta.label}
+      {label === key ? status : label}
     </span>
   );
 }

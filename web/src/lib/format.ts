@@ -1,3 +1,5 @@
+import { getLocale, intlLocale, translate } from "../i18n/core";
+
 export function clock(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   const hours = Math.floor(total / 3600);
@@ -27,13 +29,26 @@ export function compactDuration(seconds: number): string {
   const value = Math.max(0, seconds);
   if (value < 60) return `${Math.round(value)} s`;
   if (value < 3600) return `${Math.round(value / 60)} min`;
-  return `${(value / 3600).toFixed(value < 36000 ? 1 : 0)} h`;
+  const hours = new Intl.NumberFormat(intlLocale(getLocale()), {
+    minimumFractionDigits: value < 36000 ? 1 : 0,
+    maximumFractionDigits: value < 36000 ? 1 : 0,
+  }).format(value / 3600);
+  return `${hours} h`;
 }
 
 export function fileSize(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} Ko`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} Mo`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} Go`;
+  const number = (value: number, digits: number) =>
+    new Intl.NumberFormat(intlLocale(getLocale()), {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(value);
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} ${translate("format.kilobytes")}`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${number(bytes / 1024 / 1024, 1)} ${translate("format.megabytes")}`;
+  }
+  return `${number(bytes / 1024 / 1024 / 1024, 2)} ${translate("format.gigabytes")}`;
 }
 
 export function relativeDate(iso: string): string {
@@ -42,24 +57,37 @@ export function relativeDate(iso: string): string {
   if (Number.isNaN(date.getTime())) return "—";
   const diff = Date.now() - date.getTime();
   const minutes = Math.round(diff / 60000);
-  if (minutes < 1) return "à l'instant";
-  if (minutes < 60) return `il y a ${minutes} min`;
+  if (minutes < 1) return translate("format.justNow");
+  if (minutes < 60) return translate("format.minutesAgo", { n: minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `il y a ${hours} h`;
+  if (hours < 24) return translate("format.hoursAgo", { n: hours });
   const days = Math.round(hours / 24);
-  if (days < 7) return `il y a ${days} j`;
-  return new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "short" }).format(date);
+  if (days < 7) return translate("format.daysAgo", { n: days });
+  return new Intl.DateTimeFormat(intlLocale(getLocale()), {
+    day: "numeric",
+    month: "short",
+  }).format(date);
 }
 
-export const CATEGORY_LABELS: Record<string, string> = {
-  controverse: "Controverse",
-  emotion: "Émotion",
-  pedagogie: "Pédagogie",
-  anecdote: "Anecdote",
-  humour: "Humour",
-  reaction: "Réaction",
-  autre: "Autre",
-};
+export function dateTime(iso: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(intlLocale(getLocale()), {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+export function categoryLabel(category: string): string {
+  const label = translate(`category.${category}`);
+  return label === `category.${category}` ? category : label;
+}
+
+export function aspectLabel(aspect: string): string {
+  const label = translate(`aspect.${aspect}`);
+  return label === `aspect.${aspect}` ? aspect : label;
+}
 
 export const CATEGORY_COLORS: Record<string, string> = {
   controverse: "text-coral border-coral/30 bg-coral/10",
@@ -69,13 +97,6 @@ export const CATEGORY_COLORS: Record<string, string> = {
   humour: "text-violet-300 border-violet-300/30 bg-violet-300/10",
   reaction: "text-text border-line bg-raised",
   autre: "text-muted border-line bg-raised",
-};
-
-export const ASPECT_LABELS: Record<string, string> = {
-  "9:16": "Vertical",
-  "1:1": "Carré",
-  "16:9": "Paysage",
-  "4:5": "Portrait",
 };
 
 export function scoreTone(score: number): string {

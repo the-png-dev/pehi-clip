@@ -18,13 +18,10 @@ import { StatusPill } from "../components/StatusPill";
 import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { Progress, Skeleton } from "../components/ui/progress";
+import { useI18n } from "../i18n";
 import { api, type Clip, type Moment, type ProjectPayload } from "../lib/api";
 import { cn } from "../lib/cn";
-import {
-  CATEGORY_LABELS,
-  duration,
-  relativeDate,
-} from "../lib/format";
+import { categoryLabel, duration, relativeDate } from "../lib/format";
 
 function ClipTile({ clip }: { clip: Clip }) {
   return (
@@ -48,11 +45,12 @@ function ClipTile({ clip }: { clip: Clip }) {
 }
 
 export default function ProjectPage() {
+  const { t } = useI18n();
   const { projectId = "" } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [preview, setPreview] = useState<Moment | null>(null);
-  const [filter, setFilter] = useState("tous");
+  const [filter, setFilter] = useState("all");
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -123,7 +121,7 @@ export default function ProjectPage() {
       <div className="space-y-4">
         <ErrorBox message={(query.error as Error).message} />
         <Link to="/" className="text-[13px] text-muted underline-offset-4 hover:underline">
-          Retour au tableau de bord
+          {t("project.error.back")}
         </Link>
       </div>
     );
@@ -142,7 +140,7 @@ export default function ProjectPage() {
       return accumulator;
     }, new Map()),
   );
-  const visible = filter === "tous" ? moments : moments.filter((m) => m.category === filter);
+  const visible = filter === "all" ? moments : moments.filter((m) => m.category === filter);
   const average = moments.length
     ? Math.round(moments.reduce((sum, moment) => sum + moment.score, 0) / moments.length)
     : 0;
@@ -156,10 +154,10 @@ export default function ProjectPage() {
           to="/"
           className="mb-5 inline-flex items-center gap-1.5 text-[11px] text-dim transition-colors hover:text-muted"
         >
-          <ArrowLeft size={12} /> Tous les projets
+          <ArrowLeft size={12} /> {t("project.all")}
         </Link>
         <PageHeader
-          eyebrow={`Projet · ${project.id}`}
+          eyebrow={`${t("project.eyebrow")} · ${project.id}`}
           title={project.title}
           subtitle={
             <span className="mono-num flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-dim">
@@ -182,7 +180,7 @@ export default function ProjectPage() {
                 onClick={() => setTranscriptOpen(true)}
                 disabled={project.status !== "ready"}
               >
-                <Captions size={13} /> Transcription
+                <Captions size={13} /> {t("project.transcript")}
               </Button>
               <Button
                 variant="secondary"
@@ -195,7 +193,7 @@ export default function ProjectPage() {
                 ) : (
                   <RefreshCw size={13} />
                 )}
-                Relancer
+                {t("project.relaunch")}
               </Button>
               <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(true)}>
                 <Trash2 size={13} />
@@ -220,21 +218,20 @@ export default function ProjectPage() {
 
       {!processing && project.status === "failed" ? (
         <div className="panel p-6">
-          <p className="eyebrow text-coral">Analyse interrompue</p>
-          <h2 className="mt-2 font-display text-3xl">Le pipeline n'a pas abouti.</h2>
+          <p className="eyebrow text-coral">{t("project.failed.eyebrow")}</p>
+          <h2 className="mt-2 font-display text-3xl">{t("project.failed.title")}</h2>
           <p className="mt-2 max-w-xl text-[13px] leading-relaxed text-muted">
-            Vérifie la configuration de l'IA et l'espace disque dans les réglages, puis
-            relance l'analyse. La transcription déjà calculée sera réutilisée.
+            {t("project.failed.body")}
           </p>
           <div className="mt-5 flex gap-2">
             <Button variant="primary" onClick={() => relaunch.mutate()}>
-              <RefreshCw size={14} /> Relancer
+              <RefreshCw size={14} /> {t("project.relaunch")}
             </Button>
             <Link
               to="/settings"
               className="inline-flex h-10 items-center rounded-full px-4 text-sm text-muted hover:text-text"
             >
-              Ouvrir les réglages
+              {t("project.failed.settings")}
             </Link>
           </div>
         </div>
@@ -244,10 +241,10 @@ export default function ProjectPage() {
         <>
           <section className="grid grid-cols-2 gap-px overflow-hidden rounded-[18px] border border-line-soft bg-line-soft sm:grid-cols-4">
             {[
-              ["Passages", String(moments.length)],
-              ["Score moyen", `${average}`],
-              ["Retenus", `${kept}/${moments.length}`],
-              ["Clips prêts", `${clipsReady}/${clips.length}`],
+              [t("project.stats.moments"), String(moments.length)],
+              [t("project.stats.average"), `${average}`],
+              [t("project.stats.kept"), `${kept}/${moments.length}`],
+              [t("project.stats.clipsReady"), `${clipsReady}/${clips.length}`],
             ].map(([label, value]) => (
               <div key={label} className="bg-panel px-5 py-4">
                 <p className="text-[9.5px] font-semibold uppercase tracking-[0.16em] text-dim">
@@ -263,23 +260,24 @@ export default function ProjectPage() {
           <section>
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h2 className="font-display text-[27px] leading-none">Passages détectés</h2>
-                <p className="mt-2 text-[11px] text-dim">
-                  Classés du plus fort au plus faible. Décoche ce que tu ne veux pas monter.
-                </p>
+                <h2 className="font-display text-[27px] leading-none">
+                  {t("project.moments.title")}
+                </h2>
+                <p className="mt-2 text-[11px] text-dim">{t("project.moments.subtitle")}</p>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setFilter("tous")}
+                  onClick={() => setFilter("all")}
                   className={cn(
                     "rounded-full border px-3 py-1.5 text-[11px] transition-colors",
-                    filter === "tous"
+                    filter === "all"
                       ? "border-amber/40 bg-amber/10 text-amber"
                       : "border-line text-dim hover:text-muted",
                   )}
                 >
-                  Tous <span className="mono-num opacity-60">{moments.length}</span>
+                  {t("project.filterAll")}{" "}
+                  <span className="mono-num opacity-60">{moments.length}</span>
                 </button>
                 {categories.map(([category, count]) => (
                   <button
@@ -293,7 +291,7 @@ export default function ProjectPage() {
                         : "border-line text-dim hover:text-muted",
                     )}
                   >
-                    {CATEGORY_LABELS[category] ?? category}{" "}
+                    {categoryLabel(category)}{" "}
                     <span className="mono-num opacity-60">{count}</span>
                   </button>
                 ))}
@@ -304,8 +302,8 @@ export default function ProjectPage() {
               <div className="mt-5">
                 <EmptyState
                   icon={<Scissors size={17} />}
-                  title="Aucun passage retenu"
-                  description="La transcriptions peut être trop courte, ou le fournisseur d'IA en mode hors-ligne. Essaie une vidéo plus longue, ou relance l'analyse."
+                  title={t("project.moments.empty.title")}
+                  description={t("project.moments.empty.body")}
                 />
               </div>
             ) : (
@@ -327,15 +325,16 @@ export default function ProjectPage() {
           {clips.length > 0 ? (
             <section>
               <div className="flex items-end justify-between gap-4">
-                <h2 className="font-display text-[24px] leading-none">Clips de ce projet</h2>
+                <h2 className="font-display text-[24px] leading-none">{t("project.clips.title")}</h2>
                 <span className="eyebrow">{clips.length}</span>
               </div>
               {job?.kind === "render" && (job.status === "running" || job.status === "queued") ? (
                 <div className="mt-4">
                   <Progress value={job.progress} />
                   <p className="mt-2 text-[11px] text-dim">
-                    {job.message || job.stage || "Rendu ffmpeg en cours"} — le clip apparaîtra
-                    ici dès qu'il est prêt.
+                    {t("project.render.message", {
+                      message: job.message || job.stage || t("project.render.fallback"),
+                    })}
                   </p>
                 </div>
               ) : null}
@@ -361,8 +360,8 @@ export default function ProjectPage() {
         open={transcriptOpen}
         onOpenChange={setTranscriptOpen}
         wide
-        title="Transcription"
-        description={`${transcript.data?.total ?? 0} segments horodatés — les timecodes servent d'ancrage aux coupes.`}
+        title={t("project.transcript")}
+        description={t("project.transcript.description", { n: transcript.data?.total ?? 0 })}
       >
         <div className="max-h-[55vh] space-y-2 overflow-y-auto pr-2">
           {transcript.isPending ? (
@@ -390,12 +389,12 @@ export default function ProjectPage() {
       <Dialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title="Supprimer ce projet ?"
-        description="La vidéo, les passages et les clips associés seront retirés du disque. La base garde une trace tant que tu ne vides pas les caches."
+        title={t("project.delete.title")}
+        description={t("project.delete.body")}
       >
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
-            Annuler
+            {t("common.cancel")}
           </Button>
           <Button
             variant="danger"
@@ -403,7 +402,7 @@ export default function ProjectPage() {
             disabled={remove.isPending}
           >
             {remove.isPending ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-            Supprimer
+            {t("common.delete")}
           </Button>
         </div>
       </Dialog>

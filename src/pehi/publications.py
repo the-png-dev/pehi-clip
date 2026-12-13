@@ -23,6 +23,7 @@ from typing import Any
 from . import jobs, repo, tiktok, youtube
 from .config import Settings
 from .errors import ConfigError, PehiError, PublishError
+from .i18n import tr
 from .util import now_iso, utcnow
 
 CONFIG_KEY = "youtube_config"
@@ -130,7 +131,7 @@ def save_config(
 ) -> YoutubeConfig:
     client_id = client_id.strip()
     if not client_id:
-        raise ConfigError("identifiant client OAuth requis")
+        raise ConfigError(tr("publish.oauth_client_required"))
     stored = _load(conn, CONFIG_KEY) or {}
     if clear_secret:
         secret = ""
@@ -177,10 +178,7 @@ def describe(settings: Settings, conn) -> dict[str, Any]:
 def start_auth(settings: Settings, conn) -> str:
     config = resolve_config(settings, conn)
     if config is None:
-        raise ConfigError(
-            "identifiants OAuth YouTube absents — renseignez l'identifiant et le "
-            "secret client dans Réglages → Publication"
-        )
+        raise ConfigError(tr("publish.youtube_oauth_absent"))
     state = secrets.token_urlsafe(24)
     _save(conn, STATE_KEY, {"state": state, "created_at": now_iso()})
     return youtube.auth_url(
@@ -195,12 +193,12 @@ def handle_callback(settings: Settings, conn, *, state: str, code: str) -> dict[
     # Usage unique, même si l'échange échoue ensuite.
     _delete(conn, STATE_KEY)
     if not _state_valid(stored, state):
-        raise PublishError("retour OAuth invalide ou déjà utilisé — relancez la connexion")
+        raise PublishError(tr("publish.oauth_invalid"))
     if not code:
-        raise PublishError("Google n'a pas renvoyé de code d'autorisation")
+        raise PublishError(tr("publish.google_no_code"))
     config = resolve_config(settings, conn)
     if config is None:
-        raise ConfigError("identifiants OAuth YouTube absents")
+        raise ConfigError(tr("publish.youtube_oauth_absent"))
     tokens = youtube.exchange_code(
         client_id=config.client_id,
         client_secret=config.client_secret,
@@ -218,20 +216,16 @@ def access_token(settings: Settings, conn) -> str:
     stored = _load(conn, TOKENS_KEY) or {}
     access = str(stored.get("access_token") or "")
     if not access:
-        raise PublishError(
-            "YouTube n'est pas connecté — Réglages → Publication → Connecter YouTube"
-        )
+        raise PublishError(tr("publish.youtube_not_connected"))
     if not _token_expired(stored):
         return access
 
     refresh_token = str(stored.get("refresh_token") or "")
     if not refresh_token:
-        raise PublishError(
-            "jeton YouTube expiré et aucun refresh token — reconnectez le compte"
-        )
+        raise PublishError(tr("publish.youtube_token_expired"))
     config = resolve_config(settings, conn)
     if config is None:
-        raise PublishError("identifiants OAuth YouTube absents")
+        raise PublishError(tr("publish.youtube_oauth_absent"))
     try:
         fresh = youtube.refresh_access_token(
             client_id=config.client_id,
@@ -239,7 +233,7 @@ def access_token(settings: Settings, conn) -> str:
             refresh_token=refresh_token,
         )
     except PublishError as exc:
-        raise PublishError(f"{exc} — reconnectez YouTube depuis les Réglages") from exc
+        raise PublishError(tr("publish.reconnect_youtube", error=exc)) from exc
     fresh["channel_id"] = str(stored.get("channel_id") or "")
     fresh["channel_title"] = str(stored.get("channel_title") or "")
     _save(conn, TOKENS_KEY, fresh)
@@ -277,7 +271,7 @@ def save_tiktok_config(
 ) -> TiktokConfig:
     client_key = client_key.strip()
     if not client_key:
-        raise ConfigError("client key TikTok requis")
+        raise ConfigError(tr("publish.oauth_client_required"))
     stored = _load(conn, TIKTOK_CONFIG_KEY) or {}
     if clear_secret:
         secret = ""
@@ -330,10 +324,7 @@ def describe_tiktok(settings: Settings, conn) -> dict[str, Any]:
 def start_tiktok_auth(settings: Settings, conn) -> str:
     config = resolve_tiktok_config(settings, conn)
     if config is None:
-        raise ConfigError(
-            "identifiants OAuth TikTok absents — renseignez le client key et le "
-            "secret dans Réglages → Publication"
-        )
+        raise ConfigError(tr("publish.tiktok_oauth_absent"))
     verifier, challenge = tiktok.pkce_pair()
     state = secrets.token_urlsafe(24)
     _save(
@@ -355,15 +346,15 @@ def handle_tiktok_callback(
     stored = _load(conn, TIKTOK_STATE_KEY)
     _delete(conn, TIKTOK_STATE_KEY)
     if not _state_valid(stored, state):
-        raise PublishError("retour OAuth invalide ou déjà utilisé — relancez la connexion")
+        raise PublishError(tr("publish.oauth_invalid"))
     if not code:
-        raise PublishError("TikTok n'a pas renvoyé de code d'autorisation")
+        raise PublishError(tr("publish.tiktok_no_code"))
     verifier = str((stored or {}).get("verifier") or "")
     if not verifier:
-        raise PublishError("vérificateur PKCE absent — relancez la connexion")
+        raise PublishError(tr("publish.pkce_missing"))
     config = resolve_tiktok_config(settings, conn)
     if config is None:
-        raise ConfigError("identifiants OAuth TikTok absents")
+        raise ConfigError(tr("publish.tiktok_oauth_absent"))
     tokens = tiktok.exchange_code(
         client_key=config.client_key,
         client_secret=config.client_secret,
@@ -388,20 +379,16 @@ def tiktok_access_token(settings: Settings, conn) -> str:
     stored = _load(conn, TIKTOK_TOKENS_KEY) or {}
     access = str(stored.get("access_token") or "")
     if not access:
-        raise PublishError(
-            "TikTok n'est pas connecté — Réglages → Publication → Connecter TikTok"
-        )
+        raise PublishError(tr("publish.tiktok_not_connected"))
     if not _token_expired(stored):
         return access
 
     refresh_token = str(stored.get("refresh_token") or "")
     if not refresh_token:
-        raise PublishError(
-            "jeton TikTok expiré et aucun refresh token — reconnectez le compte"
-        )
+        raise PublishError(tr("publish.tiktok_token_expired"))
     config = resolve_tiktok_config(settings, conn)
     if config is None:
-        raise PublishError("identifiants OAuth TikTok absents")
+        raise PublishError(tr("publish.tiktok_oauth_absent"))
     try:
         fresh = tiktok.refresh_access_token(
             client_key=config.client_key,
@@ -409,7 +396,7 @@ def tiktok_access_token(settings: Settings, conn) -> str:
             refresh_token=refresh_token,
         )
     except PublishError as exc:
-        raise PublishError(f"{exc} — reconnectez TikTok depuis les Réglages") from exc
+        raise PublishError(tr("publish.reconnect_tiktok", error=exc)) from exc
     fresh["username"] = str(stored.get("username") or "")
     fresh["display_name"] = str(stored.get("display_name") or "")
     if not fresh.get("open_id"):
@@ -431,7 +418,7 @@ def run_publish(
     publication_id = str(payload.get("publication_id") or "")
     publication = repo.get_publication(conn, publication_id)
     if publication is None:
-        raise PublishError("publication introuvable")
+        raise PublishError(tr("publish.not_found"))
     if publication["status"] in (
         "cancelled",
         "published",
@@ -443,10 +430,10 @@ def run_publish(
 
     clip = repo.get_clip(conn, publication["clip_id"])
     if clip is None:
-        raise PublishError("clip introuvable")
+        raise PublishError(tr("publish.clip_not_found"))
     path = Path(clip.get("output_path") or "")
     if clip.get("status") != "ready" or not path.is_file():
-        raise PublishError("le clip n'est plus disponible — relancez son rendu")
+        raise PublishError(tr("publish.clip_unavailable"))
 
     repo.update_publication(conn, publication_id, status="uploading", error="")
     if publication.get("platform") == "tiktok":
@@ -504,7 +491,12 @@ def _publish_youtube(
         error="",
     )
     if on_progress:
-        on_progress(1.0, "Publié" if status == "published" else "Programmé sur YouTube")
+        on_progress(
+            1.0,
+            tr("progress.published")
+            if status == "published"
+            else tr("progress.scheduled_youtube"),
+        )
 
 
 def _publish_tiktok(
@@ -549,7 +541,9 @@ def _publish_tiktok(
     if on_progress:
         on_progress(
             1.0,
-            "Déposé dans TikTok" if status == "uploaded" else "Traitement par TikTok",
+            tr("progress.tiktok_draft")
+            if status == "uploaded"
+            else tr("progress.tiktok_processing"),
         )
 
 
@@ -644,7 +638,7 @@ def poll_tiktok(settings: Settings, conn) -> int:
                 conn,
                 row["id"],
                 status="failed",
-                error=(state["fail_reason"] or "TikTok a refusé la vidéo")[:800],
+                error=(state["fail_reason"] or tr("publish.tiktok_rejected"))[:800],
             )
             count += 1
         else:

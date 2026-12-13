@@ -1,8 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, type CSSProperties } from "react";
 
+import { useI18n } from "../i18n";
 import { cn } from "../lib/cn";
-
-const SAMPLE = "Ça change tout";
 
 function withAlpha(color: string, alpha: string) {
   const cleaned = color.replace("#", "");
@@ -34,10 +33,11 @@ export function SubtitlePreview({
   bold: boolean;
   className?: string;
 }) {
-  const words = useMemo(
-    () => (uppercase ? SAMPLE.toUpperCase() : SAMPLE).split(" "),
-    [uppercase],
-  );
+  const { t, locale } = useI18n();
+  const words = useMemo(() => {
+    const sample = t("subtitle.sample");
+    return (uppercase ? sample.toUpperCase() : sample).split(" ");
+  }, [uppercase, t, locale]);
   const [index, setIndex] = useState(0);
 
   useEffect(() => {
@@ -77,7 +77,7 @@ export function SubtitlePreview({
         }}
       />
       <span className="absolute left-2.5 top-2 rounded-full border border-white/10 bg-black/35 px-2 py-0.5 text-[8.5px] font-semibold uppercase tracking-[0.16em] text-white/55 backdrop-blur">
-        Aperçu
+        {t("subtitle.preview")}
       </span>
 
       <div className={cn("relative flex h-full w-full px-4 text-center", alignment)}>

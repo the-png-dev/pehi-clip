@@ -39,6 +39,6 @@ def test_probe_refuse_un_fichier_sans_video(settings, tmp_path: Path) -> None:
     try:
         ingest.probe_media(audio)
     except ingest.MediaError as exc:
-        assert "piste vidéo" in str(exc)
+        assert "video stream" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("un fichier audio seul doit être refusé")

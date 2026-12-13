@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 
 import { type OAuthSettings } from "../lib/api";
+import { useI18n } from "../i18n";
 import { cn } from "../lib/cn";
 import { Card } from "./ui/card";
 import { Button } from "./ui/button";
@@ -19,6 +20,7 @@ export function OAuthCard({
   secretPlaceholder,
   redirectHint,
   note,
+  connectName,
   onSave,
   onReset,
   onAuthUrl,
@@ -32,10 +34,12 @@ export function OAuthCard({
   secretPlaceholder: string;
   redirectHint: string;
   note: ReactNode;
+  connectName?: string;
   onSave: (body: { client_id: string; client_secret?: string }) => Promise<unknown>;
   onReset: (forget: boolean) => Promise<unknown>;
   onAuthUrl: () => Promise<{ url: string }>;
 }) {
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const [clientId, setClientId] = useState(settings.client_id);
   const [secret, setSecret] = useState("");
@@ -61,7 +65,7 @@ export function OAuthCard({
       }),
     onSuccess: () => {
       setSecret("");
-      setFeedback({ ok: true, text: "Client OAuth enregistré." });
+      setFeedback({ ok: true, text: t("oauth.feedback.saved") });
       refresh();
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -78,7 +82,7 @@ export function OAuthCard({
   const disconnect = useMutation({
     mutationFn: () => onReset(false),
     onSuccess: () => {
-      setFeedback({ ok: true, text: "Compte déconnecté." });
+      setFeedback({ ok: true, text: t("oauth.feedback.disconnected") });
       refresh();
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -87,7 +91,7 @@ export function OAuthCard({
   const forget = useMutation({
     mutationFn: () => onReset(true),
     onSuccess: () => {
-      setFeedback({ ok: true, text: "Client OAuth oublié — retour aux valeurs du .env." });
+      setFeedback({ ok: true, text: t("oauth.feedback.forgotten") });
       refresh();
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -105,7 +109,7 @@ export function OAuthCard({
           )}
         >
           <span className="h-1.5 w-1.5 rounded-full bg-current" />
-          {settings.configured ? "Client OAuth renseigné" : "Client OAuth manquant"}
+          {settings.configured ? t("oauth.configured") : t("oauth.missing")}
         </span>
         <span
           className={cn(
@@ -117,11 +121,18 @@ export function OAuthCard({
         >
           <span className="h-1.5 w-1.5 rounded-full bg-current" />
           {settings.connected
-            ? `Compte connecté${settings.account ? ` — ${settings.account}` : ""}`
-            : "Aucun compte connecté"}
+            ? settings.account
+              ? t("oauth.connectedAs", { account: settings.account })
+              : t("oauth.connected")
+            : t("oauth.none")}
         </span>
         <span className="text-dim">
-          Source : {settings.source === "database" ? "application" : ".env"}
+          {t("oauth.source", {
+            source:
+              settings.source === "database"
+                ? t("settings.ai.sourceApp")
+                : t("settings.ai.sourceEnv"),
+          })}
         </span>
       </div>
 
@@ -136,23 +147,21 @@ export function OAuthCard({
           />
         </label>
         <label className="space-y-2">
-          <span className="text-[13px] font-medium text-text/90">Secret client</span>
+          <span className="text-[13px] font-medium text-text/90">{t("oauth.clientSecret")}</span>
           <Input
             type="password"
             value={secret}
             onChange={(event) => setSecret(event.target.value)}
             placeholder={
               settings.client_secret_set
-                ? `Secret enregistré (${settings.client_secret_hint}) — laisser vide pour conserver`
+                ? t("oauth.secretStored", { hint: settings.client_secret_hint })
                 : secretPlaceholder
             }
             autoComplete="off"
           />
         </label>
         <label className="space-y-2 sm:col-span-2">
-          <span className="text-[13px] font-medium text-text/90">
-            URI de redirection autorisée
-          </span>
+          <span className="text-[13px] font-medium text-text/90">{t("oauth.redirect")}</span>
           <Input
             readOnly
             value={settings.redirect_uri}
@@ -171,7 +180,7 @@ export function OAuthCard({
           disabled={save.isPending || !clientId.trim()}
         >
           {save.isPending ? <Loader2 size={13} className="animate-spin" /> : null}
-          Enregistrer
+          {t("oauth.save")}
         </Button>
         <Button
           variant="secondary"
@@ -180,7 +189,7 @@ export function OAuthCard({
           disabled={!settings.configured || connect.isPending}
         >
           {connect.isPending ? <Loader2 size={13} className="animate-spin" /> : null}
-          Connecter {title.replace("Publication ", "")}
+          {t("oauth.connect", { name: connectName ?? title })}
         </Button>
         {settings.connected ? (
           <Button
@@ -189,7 +198,7 @@ export function OAuthCard({
             onClick={() => disconnect.mutate()}
             disabled={disconnect.isPending}
           >
-            Déconnecter
+            {t("oauth.disconnect")}
           </Button>
         ) : null}
         {settings.source === "database" ? (
@@ -199,7 +208,7 @@ export function OAuthCard({
             onClick={() => forget.mutate()}
             disabled={forget.isPending}
           >
-            Revenir au .env
+            {t("oauth.reset")}
           </Button>
         ) : null}
       </div>

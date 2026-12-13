@@ -15,6 +15,7 @@ from typing import Any
 
 from ..config import Settings
 from ..errors import MediaError
+from ..i18n import tr
 from ..util import free_disk_gb, friendly_duration
 
 MIN_FREE_GB = 0.6
@@ -25,12 +26,18 @@ def _run(cmd: list[str], *, what: str, timeout: float = 3600) -> str:
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as exc:  # pragma: no cover - dépend de la machine
-        raise MediaError(f"{what} : binaire absent ({cmd[0]})") from exc
+        raise MediaError(tr("ingest.binary_missing", what=what, cmd=cmd[0])) from exc
     except subprocess.TimeoutExpired as exc:
-        raise MediaError(f"{what} : délai dépassé") from exc
+        raise MediaError(tr("ingest.timeout", what=what)) from exc
     if result.returncode != 0:
         tail = (result.stderr or result.stdout or "").strip().splitlines()[-4:]
-        raise MediaError(f"{what} : {' / '.join(tail) or 'échec ffmpeg'}")
+        raise MediaError(
+            tr(
+                "ingest.failed",
+                what=what,
+                detail=" / ".join(tail) or tr("ingest.ffmpeg_failed"),
+            )
+        )
     return result.stdout
 
 
@@ -55,7 +62,7 @@ def ffprobe(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise MediaError("ffprobe : réponse illisible") from exc
+        raise MediaError(tr("ingest.ffprobe_unreadable")) from exc
     return data
 
 
@@ -65,9 +72,9 @@ def probe_media(path: Path) -> dict[str, Any]:
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     if video is None:
-        raise MediaError("aucune piste vidéo détectée")
+        raise MediaError(tr("ingest.no_video"))
     if audio is None:
-        raise MediaError("aucune piste audio : impossible de transcrire")
+        raise MediaError(tr("ingest.no_audio"))
     duration = float(data.get("format", {}).get("duration") or video.get("duration") or 0)
     fps_raw = video.get("avg_frame_rate") or video.get("r_frame_rate") or "0/1"
     try:
@@ -98,7 +105,7 @@ def download_url(url: str, dest_dir: Path, on_progress: Progress | None = None) 
         total = status.get("total_bytes") or status.get("total_bytes_estimate") or 0
         downloaded = status.get("downloaded_bytes") or 0
         if total:
-            on_progress(min(0.99, downloaded / total), "Téléchargement de la vidéo")
+            on_progress(min(0.99, downloaded / total), tr("progress.downloading"))
 
     options = {
         "outtmpl": template,
@@ -114,7 +121,7 @@ def download_url(url: str, dest_dir: Path, on_progress: Progress | None = None) 
         with yt_dlp.YoutubeDL(options) as ydl:
             ydl.download([url])
     except Exception as exc:  # yt-dlp lève des familles d'exceptions très variées
-        raise MediaError(f"téléchargement impossible : {exc}") from exc
+        raise MediaError(tr("ingest.download_failed", error=exc)) from exc
 
     candidates = sorted(
         dest_dir.glob("source.*"),
@@ -122,7 +129,7 @@ def download_url(url: str, dest_dir: Path, on_progress: Progress | None = None) 
         reverse=True,
     )
     if not candidates:
-        raise MediaError("téléchargement terminé mais aucun fichier vidéo trouvé")
+        raise MediaError(tr("ingest.download_no_file"))
     return candidates[0]
 
 
@@ -179,10 +186,7 @@ def grab_poster(video: Path, poster: Path, at: float = 1.0) -> Path:
 def ingest(settings: Settings, project: dict, *, on_progress: Progress | None = None) -> dict:
     """Prépare le projet : fichier local, métadonnées, audio et poster."""
     if free_disk_gb(settings.data_dir) < MIN_FREE_GB:
-        raise MediaError(
-            "espace disque insuffisant (moins de 0,6 Go libre) : libère de la place "
-            "avant d'importer une vidéo"
-        )
+        raise MediaError(tr("ingest.disk_low"))
 
     project_dir = settings.media_dir / project["id"]
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -191,12 +195,12 @@ def ingest(settings: Settings, project: dict, *, on_progress: Progress | None = 
     if project["source_kind"] == "url":
         url = (project.get("source_url") or "").strip()
         if not url:
-            raise MediaError("lien vidéo vide")
+            raise MediaError(tr("ingest.empty_url"))
         video = download_url(url, project_dir, on_progress)
     else:
         raw = Path(project.get("source_path") or "").expanduser()
         if not raw.is_file():
-            raise MediaError("fichier vidéo introuvable")
+            raise MediaError(tr("ingest.file_missing"))
         target = project_dir / f"source{raw.suffix.lower() or '.mp4'}"
         if raw.resolve() != target.resolve():
             # On ne déplace jamais le fichier de l'utilisateur : un lien suffit
@@ -209,16 +213,16 @@ def ingest(settings: Settings, project: dict, *, on_progress: Progress | None = 
         video = target
 
     if on_progress:
-        on_progress(0.0, "Analyse du fichier")
+        on_progress(0.0, tr("progress.inspecting"))
     meta = probe_media(video)
     if meta["duration"] <= 0:
-        raise MediaError("durée vidéo nulle ou illisible")
+        raise MediaError(tr("ingest.zero_duration"))
 
     audio = extract_audio(video, project_dir / "audio.wav")
     poster = grab_poster(video, project_dir / "poster.jpg", at=min(2.0, meta["duration"] / 2))
 
     if on_progress:
-        on_progress(1.0, f"Vidéo de {friendly_duration(meta['duration'])} prête")
+        on_progress(1.0, tr("progress.video_ready", duration=friendly_duration(meta["duration"])))
     return {
         "video_path": str(video),
         "audio_path": str(audio),

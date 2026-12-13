@@ -119,6 +119,22 @@ CREATE TABLE IF NOT EXISTS subtitles (
 );
 CREATE INDEX IF NOT EXISTS idx_subtitles_clip ON subtitles(clip_id, start_time);
 
+-- Corrections manuelles des sous-titres. Chaque correction remplace les mots
+-- dont le milieu tombe dans [start_time, end_time] (timecodes absolus de la
+-- source, pas du clip) : déplacer les bornes du clip ne perd pas la correction.
+CREATE TABLE IF NOT EXISTS subtitle_edits (
+    id         TEXT PRIMARY KEY,
+    clip_id    TEXT NOT NULL,
+    start_time REAL NOT NULL,
+    end_time   REAL NOT NULL,
+    text       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (clip_id) REFERENCES clips(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_subtitle_edits_clip
+    ON subtitle_edits(clip_id, start_time);
+
 -- Publications planifiées (YouTube pour l'instant). `publish_at` est vide
 -- pour une publication immédiate ; sinon il est stocké en UTC ISO et comparé
 -- lexicographiquement à `now_iso()`.

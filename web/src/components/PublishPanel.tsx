@@ -3,6 +3,7 @@ import { ExternalLink, Loader2, Music2, RotateCcw, Youtube } from "lucide-react"
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import { useI18n } from "../i18n";
 import {
   api,
   type Clip,
@@ -10,6 +11,7 @@ import {
   type PublicationPlatform,
 } from "../lib/api";
 import { cn } from "../lib/cn";
+import { dateTime } from "../lib/format";
 import {
   canCancelPublication,
   isPublicationActive,
@@ -26,18 +28,6 @@ type Delivery = "direct" | "draft";
 type YoutubePrivacy = "public" | "unlisted" | "private";
 type TiktokPrivacy = "public" | "friends" | "private";
 
-const YOUTUBE_PRIVACY: { value: YoutubePrivacy; label: string }[] = [
-  { value: "public", label: "Publique" },
-  { value: "unlisted", label: "Non répertoriée" },
-  { value: "private", label: "Privée" },
-];
-
-const TIKTOK_PRIVACY: { value: TiktokPrivacy; label: string }[] = [
-  { value: "public", label: "Publique" },
-  { value: "friends", label: "Amis" },
-  { value: "private", label: "Privée (soi-même)" },
-];
-
 function defaultWhen(): string {
   const date = new Date();
   date.setDate(date.getDate() + 1);
@@ -48,32 +38,29 @@ function defaultWhen(): string {
   )}:${pad(date.getMinutes())}`;
 }
 
-function formatWhen(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("fr-FR", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
-}
-
-function timingHint(platform: PublicationPlatform, mode: Mode, delivery: Delivery): string {
+function timingHint(
+  t: ReturnType<typeof useI18n>["t"],
+  platform: PublicationPlatform,
+  mode: Mode,
+  delivery: Delivery,
+): string {
   if (platform === "youtube") {
     return mode === "schedule"
-      ? "La vidéo est envoyée en privé dès maintenant, puis YouTube la rend publique à l'heure choisie — même si Pehi-Clip est arrêté."
-      : "L'envoi démarre immédiatement avec la visibilité choisie.";
+      ? t("publish.timing.youtube.schedule")
+      : t("publish.timing.youtube.now");
   }
   if (mode === "schedule") {
     return delivery === "draft"
-      ? "À l'heure choisie, Pehi-Clip dépose le clip dans ta boîte de réception TikTok ; tu finalises la publication dans l'application. Le serveur doit tourner à ce moment-là."
-      : "À l'heure choisie, Pehi-Clip envoie et publie le clip sur TikTok. Le serveur doit tourner à ce moment-là.";
+      ? t("publish.timing.tiktok.scheduleDraft")
+      : t("publish.timing.tiktok.scheduleDirect");
   }
   return delivery === "draft"
-    ? "Le clip est déposé tout de suite dans ta boîte de réception TikTok, où tu termines la publication."
-    : "L'envoi démarre immédiatement. Une application TikTok non auditée ne peut publier qu'en privé (soi-même).";
+    ? t("publish.timing.tiktok.nowDraft")
+    : t("publish.timing.tiktok.nowDirect");
 }
 
 export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?: boolean }) {
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
   const listing = useQuery({
@@ -96,6 +83,17 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
   const [tiktokPrivacy, setTiktokPrivacy] = useState<TiktokPrivacy>("public");
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const youtubePrivacyOptions: { value: YoutubePrivacy; label: string }[] = [
+    { value: "public", label: t("publish.youtubePrivacy.public") },
+    { value: "unlisted", label: t("publish.youtubePrivacy.unlisted") },
+    { value: "private", label: t("publish.youtubePrivacy.private") },
+  ];
+  const tiktokPrivacyOptions: { value: TiktokPrivacy; label: string }[] = [
+    { value: "public", label: t("publish.tiktokPrivacy.public") },
+    { value: "friends", label: t("publish.tiktokPrivacy.friends") },
+    { value: "private", label: t("publish.tiktokPrivacy.private") },
+  ];
+
   const account =
     platform === "youtube"
       ? settings.data?.publications.youtube
@@ -113,10 +111,16 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
 
   const create = useMutation({
     mutationFn: () => {
-      if (!title.trim()) throw new Error(platform === "tiktok" ? "légende requise" : "titre requis");
-      if (mode === "schedule" && !when) throw new Error("choisissez une date de publication");
+      if (!title.trim()) {
+        throw new Error(
+          platform === "tiktok"
+            ? t("publish.error.captionRequired")
+            : t("publish.error.titleRequired"),
+        );
+      }
+      if (mode === "schedule" && !when) throw new Error(t("publish.error.chooseDate"));
       if (platform === "youtube" && title.trim().length > 100) {
-        throw new Error("titre YouTube limité à 100 caractères");
+        throw new Error(t("publish.error.youtubeTitle"));
       }
       const tagList = tags
         .split(/[,;\n]/)
@@ -138,11 +142,11 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
       const text =
         platform === "youtube"
           ? mode === "schedule"
-            ? "Publication programmée : l'envoi démarre maintenant, YouTube publiera à l'heure choisie."
-            : "Publication lancée : l'envoi démarre maintenant."
+            ? t("publish.feedback.youtubeScheduled")
+            : t("publish.feedback.youtubeLaunched")
           : mode === "schedule"
-            ? "Publication TikTok programmée : Pehi-Clip déclenchera l'envoi à l'heure choisie."
-            : "Envoi vers TikTok lancé.";
+            ? t("publish.feedback.tiktokScheduled")
+            : t("publish.feedback.tiktokLaunched");
       setFeedback({ ok: true, text });
       refresh();
     },
@@ -152,7 +156,7 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
   const cancel = useMutation({
     mutationFn: (id: string) => api.cancelPublication(id),
     onSuccess: () => {
-      setFeedback({ ok: true, text: "Publication annulée." });
+      setFeedback({ ok: true, text: t("publish.feedback.cancelled") });
       refresh();
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -161,7 +165,7 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
   const retry = useMutation({
     mutationFn: (id: string) => api.retryPublication(id),
     onSuccess: () => {
-      setFeedback({ ok: true, text: "Publication relancée." });
+      setFeedback({ ok: true, text: t("publish.feedback.retried") });
       refresh();
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -182,6 +186,20 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
 
   const PlatformIcon = platform === "tiktok" ? Music2 : Youtube;
 
+  const submitLabel = busy
+    ? t("publish.submit.busy")
+    : platform === "youtube"
+      ? mode === "schedule"
+        ? t("publish.submit.youtubeSchedule")
+        : t("publish.submit.youtubeNow")
+      : mode === "schedule"
+        ? delivery === "draft"
+          ? t("publish.submit.tiktokScheduleDraft")
+          : t("publish.submit.tiktokSchedule")
+        : delivery === "draft"
+          ? t("publish.submit.tiktokDraft")
+          : t("publish.submit.tiktokNow");
+
   return (
     <div className={embedded ? "" : "panel p-5"}>
       {embedded ? null : (
@@ -191,12 +209,10 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
           </span>
           <div>
             <h2 className="text-[14px] font-medium text-text">
-              Publier sur {PLATFORM_LABEL[platform]}
+              {t("publish.heading", { platform: PLATFORM_LABEL[platform] })}
             </h2>
             <p className="mt-0.5 text-[11px] leading-relaxed text-dim">
-              {platform === "youtube"
-                ? "Envoi unique, titre et description modifiables. Quota par défaut : ≈ 6 clip/jour."
-                : "Publication directe ou brouillon dans la boîte de réception TikTok."}
+              {platform === "youtube" ? t("publish.hint.youtube") : t("publish.hint.tiktok")}
             </p>
           </div>
         </div>
@@ -215,16 +231,15 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
 
       {!account?.configured ? (
         <div className="mt-4 rounded-xl border border-line-soft bg-ink/40 p-4 text-[11.5px] leading-relaxed text-dim">
-          Les identifiants OAuth {PLATFORM_LABEL[platform]} ne sont pas encore renseignés.{" "}
+          {t("publish.oauth.missing", { platform: PLATFORM_LABEL[platform] })}{" "}
           <Link to="/settings" className="text-amber underline-offset-4 hover:underline">
-            Configurer la publication
+            {t("publish.oauth.configure")}
           </Link>
         </div>
       ) : !connected ? (
         <div className="mt-4 space-y-3 rounded-xl border border-line-soft bg-ink/40 p-4">
           <p className="text-[11.5px] leading-relaxed text-dim">
-            Le client OAuth {PLATFORM_LABEL[platform]} est enregistré, mais aucun compte
-            n'est connecté.
+            {t("publish.oauth.readyNoAccount", { platform: PLATFORM_LABEL[platform] })}
           </p>
           <Button
             variant="primary"
@@ -237,39 +252,45 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
             ) : (
               <PlatformIcon size={13} />
             )}
-            Connecter {PLATFORM_LABEL[platform]}
+            {t("publish.connect", { platform: PLATFORM_LABEL[platform] })}
           </Button>
         </div>
       ) : (
         <>
           <div className="mt-4 space-y-3">
             <Field
-              label={platform === "tiktok" ? "Légende" : "Titre"}
-              hint={`${title.length}/${maxTitle}`}
+              label={
+                platform === "tiktok" ? t("publish.caption.label") : t("publish.title.label")
+              }
+              hint={t("publish.title.hint", { n: title.length, max: maxTitle })}
             >
               <Input
                 value={title}
                 maxLength={maxTitle}
                 onChange={(event) => setTitle(event.target.value)}
-                placeholder={platform === "tiktok" ? "Légende et #hashtags" : "Titre de la vidéo"}
+                placeholder={
+                  platform === "tiktok"
+                    ? t("publish.caption.placeholder")
+                    : t("publish.title.placeholder")
+                }
               />
             </Field>
 
             {platform === "youtube" ? (
               <>
-                <Field label="Description" hint="optionnelle">
+                <Field label={t("publish.description.label")} hint={t("common.optional")}>
                   <Textarea
                     value={description}
                     rows={3}
                     onChange={(event) => setDescription(event.target.value)}
-                    placeholder="Décrivez le passage, ajoutez vos liens…"
+                    placeholder={t("publish.description.placeholder")}
                   />
                 </Field>
-                <Field label="Mots-clés" hint="séparés par des virgules">
+                <Field label={t("publish.tags.label")} hint={t("publish.tags.hint")}>
                   <Input
                     value={tags}
                     onChange={(event) => setTags(event.target.value)}
-                    placeholder="business, interview, motivation"
+                    placeholder={t("publish.tags.placeholder")}
                   />
                 </Field>
               </>
@@ -277,36 +298,39 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
 
             {platform === "tiktok" ? (
               <div className="space-y-2">
-                <span className="text-[13px] font-medium text-text/90">Mode d'envoi</span>
+                <span className="text-[13px] font-medium text-text/90">
+                  {t("publish.delivery.label")}
+                </span>
                 <Segmented
                   value={delivery}
                   options={[
-                    { value: "direct", label: "Publication directe" },
-                    { value: "draft", label: "Brouillon" },
+                    { value: "direct", label: t("publish.delivery.direct") },
+                    { value: "draft", label: t("publish.delivery.draft") },
                   ]}
                   onChange={(value) => setDelivery(value as Delivery)}
                 />
                 <p className="text-[10px] leading-relaxed text-dim">
-                  Le brouillon arrive dans la boîte de réception de l'application TikTok :
-                  tu ajoutes la couverture et tu publies depuis ton téléphone.
+                  {t("publish.delivery.hint")}
                 </p>
               </div>
             ) : null}
 
             <div className="space-y-2">
-              <span className="text-[13px] font-medium text-text/90">Quand publier</span>
+              <span className="text-[13px] font-medium text-text/90">
+                {t("publish.when.label")}
+              </span>
               <Segmented
                 value={mode}
                 options={[
-                  { value: "schedule", label: "Programmer" },
-                  { value: "now", label: "Maintenant" },
+                  { value: "schedule", label: t("publish.when.schedule") },
+                  { value: "now", label: t("publish.when.now") },
                 ]}
                 onChange={setMode}
               />
             </div>
 
             {mode === "schedule" ? (
-              <Field label="Date et heure" hint="heure locale">
+              <Field label={t("publish.when.date")} hint={t("publish.when.hint")}>
                 <Input
                   type="datetime-local"
                   value={when}
@@ -319,29 +343,29 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
               <div className="space-y-2">
                 <span className="text-[13px] font-medium text-text/90">
                   {mode === "schedule" && platform === "youtube"
-                    ? "Visibilité à l'heure prévue"
-                    : "Visibilité"}
+                    ? t("publish.visibility.scheduled")
+                    : t("publish.visibility.label")}
                 </span>
                 {platform === "youtube" ? (
                   <Select
                     value={youtubePrivacy}
                     onValueChange={(value) => setYoutubePrivacy(value as YoutubePrivacy)}
-                    options={YOUTUBE_PRIVACY}
-                    ariaLabel="Visibilité YouTube"
+                    options={youtubePrivacyOptions}
+                    ariaLabel={t("publish.visibility.label")}
                   />
                 ) : (
                   <Select
                     value={tiktokPrivacy}
                     onValueChange={(value) => setTiktokPrivacy(value as TiktokPrivacy)}
-                    options={TIKTOK_PRIVACY}
-                    ariaLabel="Visibilité TikTok"
+                    options={tiktokPrivacyOptions}
+                    ariaLabel={t("publish.visibility.label")}
                   />
                 )}
               </div>
             ) : null}
 
             <p className="text-[10px] leading-relaxed text-dim">
-              {timingHint(platform, mode, delivery)}
+              {timingHint(t, platform, mode, delivery)}
             </p>
 
             <Button
@@ -355,19 +379,7 @@ export function PublishPanel({ clip, embedded = false }: { clip: Clip; embedded?
               ) : (
                 <PlatformIcon size={14} />
               )}
-              {busy
-                ? "Publication en cours…"
-                : platform === "youtube"
-                  ? mode === "schedule"
-                    ? "Programmer la publication"
-                    : "Publier maintenant"
-                  : mode === "schedule"
-                    ? delivery === "draft"
-                      ? "Programmer le brouillon"
-                      : "Programmer sur TikTok"
-                    : delivery === "draft"
-                      ? "Déposer en brouillon"
-                      : "Publier sur TikTok"}
+              {submitLabel}
             </Button>
           </div>
 
@@ -412,6 +424,7 @@ export function PublicationRow({
   onRetry: () => void;
   disabled?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div className="rounded-xl border border-line-soft bg-ink/40 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -423,9 +436,9 @@ export function PublicationRow({
         </div>
         <span className="mono-num text-[10px] text-dim">
           {item.publish_at
-            ? formatWhen(item.publish_at)
+            ? dateTime(item.publish_at)
             : item.uploaded_at
-              ? formatWhen(item.uploaded_at)
+              ? dateTime(item.uploaded_at)
               : ""}
         </span>
       </div>
@@ -441,7 +454,9 @@ export function PublicationRow({
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-amber hover:underline"
           >
-            Voir sur {PLATFORM_LABEL[item.platform] ?? "la plateforme"}{" "}
+            {t("publish.watch", {
+              platform: PLATFORM_LABEL[item.platform] ?? t("publish.platformFallback"),
+            })}{" "}
             <ExternalLink size={10} />
           </a>
         ) : null}
@@ -452,7 +467,7 @@ export function PublicationRow({
             disabled={disabled}
             className="inline-flex items-center gap-1 text-muted hover:text-text disabled:opacity-50"
           >
-            <RotateCcw size={10} /> Relancer
+            <RotateCcw size={10} /> {t("common.retry")}
           </button>
         ) : null}
         {canCancelPublication(item) ? (
@@ -462,7 +477,7 @@ export function PublicationRow({
             disabled={disabled}
             className="text-dim hover:text-coral disabled:opacity-50"
           >
-            Annuler
+            {t("common.cancel")}
           </button>
         ) : null}
       </div>

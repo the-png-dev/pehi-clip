@@ -336,6 +336,48 @@ def get_subtitles(conn, clip_id: str) -> list[dict]:
     return rows_to_dicts(rows)
 
 
+def list_subtitle_edits(conn, clip_id: str) -> list[dict]:
+    rows = conn.execute(
+        """SELECT start_time, end_time, text
+           FROM subtitle_edits WHERE clip_id = ? ORDER BY start_time""",
+        (clip_id,),
+    ).fetchall()
+    return rows_to_dicts(rows)
+
+
+def replace_subtitle_edits(conn, clip_id: str, edits: list[dict]) -> None:
+    """Remplace toutes les corrections d'un clip (transaction unique)."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DELETE FROM subtitle_edits WHERE clip_id = ?", (clip_id,))
+        stamp = now_iso()
+        conn.executemany(
+            """INSERT INTO subtitle_edits
+               (id, clip_id, start_time, end_time, text, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (
+                    _id("e"),
+                    clip_id,
+                    float(edit["start_time"]),
+                    float(edit["end_time"]),
+                    str(edit.get("text") or ""),
+                    stamp,
+                    stamp,
+                )
+                for edit in edits
+            ],
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def delete_subtitle_edits(conn, clip_id: str) -> None:
+    conn.execute("DELETE FROM subtitle_edits WHERE clip_id = ?", (clip_id,))
+
+
 # ------------------------------------------------------------------ publications
 def _publication_dict(row) -> dict:
     publication = dict(row)

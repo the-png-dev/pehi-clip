@@ -94,7 +94,7 @@ def test_cle_refusee_message_clair(monkeypatch, go_settings) -> None:
     monkeypatch.setattr(
         httpx, "post", lambda *args, **kwargs: FakeResponse({}, status=401, text="non")
     )
-    with pytest.raises(AiError, match="clé refusée"):
+    with pytest.raises(AiError, match="key rejected"):
         AiClient(go_settings).chat_json("s", "u")
 
 
@@ -106,5 +106,5 @@ def test_contenu_vide_explique_le_raisonnement(monkeypatch, go_settings) -> None
         "usage": {},
     }
     monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: FakeResponse(payload))
-    with pytest.raises(AiError, match="aucun contenu final"):
+    with pytest.raises(AiError, match="no final content"):
         AiClient(go_settings).chat_json("s", "u")

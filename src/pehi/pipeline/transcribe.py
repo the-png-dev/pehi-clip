@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..config import Settings
 from ..errors import TranscribeError
+from ..i18n import tr
 from ..models import Segment, Word
 from ..util import media_fingerprint
 from .subtitles import FUNCTION_WORDS
@@ -89,18 +90,18 @@ def transcribe(
     cached = load_cached(settings, audio, language)
     if cached is not None:
         if on_progress:
-            on_progress(1.0, "Transcription récupérée du cache")
+            on_progress(1.0, tr("progress.transcript_cache"))
         return cached
 
     if on_progress:
-        on_progress(0.0, f"Chargement du modèle Whisper « {settings.whisper_model} »")
+        on_progress(0.0, tr("progress.model_loading", model=settings.whisper_model))
     try:
         model = _build_model(settings)
     except Exception as exc:  # téléchargement, mémoire, binaire…
-        raise TranscribeError(f"modèle Whisper indisponible : {exc}") from exc
+        raise TranscribeError(tr("transcribe.model_unavailable", error=exc)) from exc
 
     if on_progress:
-        on_progress(0.0, "Transcription en cours")
+        on_progress(0.0, tr("progress.transcribing"))
     try:
         stream, info = model.transcribe(
             str(audio),
@@ -135,17 +136,17 @@ def transcribe(
             )
             if on_progress and duration > 0:
                 ratio = min(0.99, float(chunk.end or 0.0) / duration)
-                on_progress(ratio, f"Transcription — {ratio * 100:.0f} %")
+                on_progress(ratio, tr("progress.transcribing_percent", percent=f"{ratio * 100:.0f}"))
     except Exception as exc:
-        raise TranscribeError(f"transcription échouée : {exc}") from exc
+        raise TranscribeError(tr("transcribe.failed", error=exc)) from exc
 
     detected = str(getattr(info, "language", "") or language or "")
     if not segments:
-        raise TranscribeError("aucune parole détectée dans la vidéo")
+        raise TranscribeError(tr("transcribe.no_speech"))
 
     _save_cache(settings, audio, language, segments, detected)
     if on_progress:
-        on_progress(1.0, f"Transcription terminée ({len(segments)} segments)")
+        on_progress(1.0, tr("progress.transcript_done", n=len(segments)))
     return segments, detected
 
 

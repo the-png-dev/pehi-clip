@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 import httpx
 
 from .errors import PublishError
+from .i18n import tr
 from .util import utcnow
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -81,14 +82,14 @@ def _error(response: httpx.Response, fallback: str) -> PublishError:
         message = message or str(data.get("error_description") or "")
     message = message or f"HTTP {response.status_code}"
     if "quota" in message.lower():
-        message += " — quota YouTube atteint (≈ 6 envois/jour avec le quota par défaut)"
-    return PublishError(f"{fallback} : {message}")
+        message += tr("publish.quota_exceeded")
+    return PublishError(tr("publish.platform_error", fallback=fallback, detail=message))
 
 
 def _tokens(data: dict[str, Any], refresh_token: str = "") -> dict[str, Any]:
     access = str(data.get("access_token") or "")
     if not access:
-        raise PublishError("YouTube n'a pas renvoyé de jeton d'accès")
+        raise PublishError(tr("publish.youtube_no_token"))
     expires_in = int(data.get("expires_in") or 3600)
     expires_at = utcnow() + timedelta(seconds=max(0, expires_in - 60))
     return {
@@ -120,7 +121,7 @@ def exchange_code(
             },
         )
     if response.status_code != 200:
-        raise _error(response, "Échange du code OAuth refusé")
+        raise _error(response, tr("publish.oauth_exchange_rejected"))
     return _tokens(response.json())
 
 
@@ -142,7 +143,7 @@ def refresh_access_token(
             },
         )
     if response.status_code != 200:
-        raise _error(response, "Rafraîchissement du jeton YouTube refusé")
+        raise _error(response, tr("publish.token_refresh_rejected"))
     return _tokens(response.json(), refresh_token=refresh_token)
 
 
@@ -193,10 +194,10 @@ def upload_video(
     """
     path = Path(path)
     if not path.is_file():
-        raise PublishError("fichier du clip introuvable")
+        raise PublishError(tr("publish.upload_file_missing"))
     size = path.stat().st_size
     if size <= 0:
-        raise PublishError("fichier du clip vide")
+        raise PublishError(tr("publish.upload_file_empty"))
 
     status: dict[str, Any] = {
         "privacyStatus": "private" if publish_at else privacy_status,
@@ -220,7 +221,7 @@ def upload_video(
     }
 
     if on_progress:
-        on_progress(0.02, "Préparation de l'envoi")
+        on_progress(0.02, tr("progress.youtube_upload"))
 
     with _client(http) as client:
         response = client.post(
@@ -230,10 +231,10 @@ def upload_video(
             headers=headers,
         )
         if response.status_code not in (200, 201):
-            raise _error(response, "YouTube a refusé l'envoi")
+            raise _error(response, tr("publish.youtube_rejected"))
         location = response.headers.get("location")
         if not location:
-            raise PublishError("YouTube n'a pas renvoyé d'URL d'envoi")
+            raise PublishError(tr("publish.youtube_no_upload_url"))
 
         step = max(1, min(int(chunk_size), size))
         offset = 0
@@ -259,11 +260,9 @@ def upload_video(
                         data = {}
                     video_id = str(data.get("id") or "") if isinstance(data, dict) else ""
                     if not video_id:
-                        raise PublishError(
-                            "YouTube a accepté l'envoi sans renvoyer d'identifiant"
-                        )
+                        raise PublishError(tr("publish.youtube_no_id"))
                     if on_progress:
-                        on_progress(0.96, "Traitement par YouTube")
+                        on_progress(0.96, tr("progress.youtube_processing"))
                     return {
                         "video_id": video_id,
                         "url": f"https://youtu.be/{video_id}",
@@ -274,8 +273,11 @@ def upload_video(
                 if response.status_code == 308:
                     offset += len(chunk)
                     if on_progress:
-                        on_progress(0.02 + 0.94 * offset / size, "Envoi vers YouTube")
+                        on_progress(
+                            0.02 + 0.94 * offset / size,
+                            tr("progress.youtube_uploading"),
+                        )
                     continue
-                raise _error(response, "Envoi interrompu par YouTube")
+                raise _error(response, tr("publish.youtube_interrupted"))
 
-    raise PublishError("Envoi incomplet vers YouTube")
+    raise PublishError(tr("publish.youtube_incomplete"))

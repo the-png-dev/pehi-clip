@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { useI18n } from "../i18n";
 import { cn } from "../lib/cn";
 import { clock, duration } from "../lib/format";
 
@@ -18,6 +19,7 @@ export function TrimBar({
   maxDuration: number;
   onChange: (start: number, end: number) => void;
 }) {
+  const { t } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<Handle | null>(null);
   const tooLong = end - start > maxDuration + 0.01;
@@ -78,7 +80,7 @@ export function TrimBar({
           <button
             key={handle}
             type="button"
-            aria-label={handle === "start" ? "Début du clip" : "Fin du clip"}
+            aria-label={handle === "start" ? t("trim.startAria") : t("trim.endAria")}
             onPointerDown={(event) => {
               event.preventDefault();
               setDragging(handle);
@@ -99,10 +101,10 @@ export function TrimBar({
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex gap-5">
           <span className="text-dim">
-            Début <span className="mono-num ml-1 text-text">{clock(start)}</span>
+            {t("trim.start")} <span className="mono-num ml-1 text-text">{clock(start)}</span>
           </span>
           <span className="text-dim">
-            Fin <span className="mono-num ml-1 text-text">{clock(end)}</span>
+            {t("trim.end")} <span className="mono-num ml-1 text-text">{clock(end)}</span>
           </span>
         </div>
         <span className={cn("mono-num", tooLong ? "text-coral" : "text-dim")}>

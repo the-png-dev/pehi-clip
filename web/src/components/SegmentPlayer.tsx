@@ -1,6 +1,7 @@
 import { Loader2, Play, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useI18n } from "../i18n";
 import type { Moment } from "../lib/api";
 import { clock } from "../lib/format";
 import { Dialog } from "./ui/dialog";
@@ -14,6 +15,7 @@ export function SegmentPlayer({
   src: string;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [ready, setReady] = useState(false);
   const [blocked, setBlocked] = useState(false);
@@ -57,7 +59,7 @@ export function SegmentPlayer({
         if (!open) onClose();
       }}
       wide
-      title={moment?.title ?? "Extrait"}
+      title={moment?.title ?? t("player.title")}
       description={
         moment
           ? `${clock(moment.start_time)} → ${clock(moment.end_time)} · ${Math.round(moment.duration)} s`
@@ -104,7 +106,7 @@ export function SegmentPlayer({
                 className="absolute inset-0 grid place-items-center bg-ink/55 backdrop-blur-[2px]"
               >
                 <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-ink/80 px-4 py-2 text-[12px] text-text">
-                  <Play size={13} /> Lire l'extrait à {clock(moment.start_time)}
+                  <Play size={13} /> {t("player.playAt", { time: clock(moment.start_time) })}
                 </span>
               </button>
             ) : null}
@@ -115,10 +117,14 @@ export function SegmentPlayer({
               onClick={replay}
               className="inline-flex h-9 items-center gap-2 rounded-full border border-line bg-raised px-4 text-xs text-text transition-colors hover:border-dim"
             >
-              <RotateCcw size={13} /> Revenir au début du passage
+              <RotateCcw size={13} /> {t("player.restart")}
             </button>
             <span className="inline-flex items-center gap-1.5 text-[11px] text-dim">
-              <Play size={12} /> Lecture limitée à {clock(moment.start_time)} – {clock(moment.end_time)}
+              <Play size={12} />{" "}
+              {t("player.limited", {
+                start: clock(moment.start_time),
+                end: clock(moment.end_time),
+              })}
             </span>
           </div>
         </>

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ..config import Settings
 from ..errors import RenderError
+from ..i18n import tr
 from ..models import Segment
 from ..util import friendly_duration
 from . import reframe, subtitles
@@ -77,20 +78,24 @@ def render_clip(
     project: dict,
     clip: dict,
     segments: list[Segment],
+    subtitle_edits: list[dict] | None = None,
     on_progress: Progress | None = None,
 ) -> dict:
     video = Path(project.get("source_path") or "")
     if not video.is_file():
-        raise RenderError("vidéo source introuvable")
+        raise RenderError(tr("render.source_missing"))
     start = float(clip["start_time"])
     end = float(clip["end_time"])
     duration = end - start
     if duration < 1.0:
-        raise RenderError("clip trop court (moins d'une seconde)")
+        raise RenderError(tr("render.clip_too_short"))
     if duration > settings.clip_hard_max_s:
         raise RenderError(
-            f"clip trop long : {friendly_duration(duration)} "
-            f"(maximum {settings.clip_max_s:.0f} s)"
+            tr(
+                "render.clip_too_long",
+                duration=friendly_duration(duration),
+                max=f"{settings.clip_max_s:.0f}",
+            )
         )
 
     style = dict(clip.get("style") or {})
@@ -100,7 +105,7 @@ def render_clip(
     height = int(project.get("height") or 0)
 
     if on_progress:
-        on_progress(0.02, "Analyse du cadrage")
+        on_progress(0.02, tr("progress.reframe"))
     plan = reframe.plan_crop(
         video,
         start=start,
@@ -112,8 +117,14 @@ def render_clip(
     )
 
     if on_progress:
-        on_progress(0.08, "Préparation des sous-titres")
+        on_progress(0.08, tr("progress.subtitles"))
     words = subtitles.words_for_range(segments, start, end)
+    words = subtitles.apply_edits(
+        words,
+        subtitle_edits,
+        clip_start=start,
+        duration=duration,
+    )
     ass_text, subtitle_lines = subtitles.build_ass(
         words,
         duration=duration,
@@ -194,7 +205,7 @@ def render_clip(
     ]
 
     if on_progress:
-        on_progress(0.12, "Rendu du clip")
+        on_progress(0.12, tr("progress.rendering"))
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -211,15 +222,15 @@ def render_clip(
             continue
         ratio = int(raw) / 1_000_000 / max(duration, 0.001)
         if on_progress and ratio - 0.0 > 0:
-            on_progress(min(0.97, 0.12 + ratio * 0.85), "Rendu du clip")
+            on_progress(min(0.97, 0.12 + ratio * 0.85), tr("progress.rendering"))
     stderr = (process.stderr.read() if process.stderr else "") or ""
     code = process.wait()
     if code != 0:
         tail = " / ".join(stderr.strip().splitlines()[-4:])
-        raise RenderError(f"ffmpeg a échoué : {tail or f'code {code}'}")
+        raise RenderError(tr("render.ffmpeg_failed", detail=tail or f"code {code}"))
 
     if not output.is_file() or output.stat().st_size < 1024:
-        raise RenderError("ffmpeg n'a produit aucun fichier exploitable")
+        raise RenderError(tr("render.no_output"))
 
     poster = settings.clips_dir / f"{clip['id']}.jpg"
     try:
@@ -228,7 +239,7 @@ def render_clip(
         log.warning("poster du clip non généré : %s", exc)
 
     if on_progress:
-        on_progress(1.0, "Clip prêt")
+        on_progress(1.0, tr("progress.clip_ready"))
     return {
         "output_path": str(output),
         "poster_path": str(poster) if poster.is_file() else "",

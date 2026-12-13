@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 from .db import row_to_dict
+from .i18n import tr
 from .util import now_iso
 
 ACTIVE = ("queued", "running")
@@ -156,7 +157,7 @@ def finish(conn, job_id: str, *, status: str = "done", error: str = "") -> None:
             status,
             now_iso(),
             error,
-            "Terminé" if status == "done" else "Échec",
+            tr("worker.done") if status == "done" else tr("worker.failed"),
             job_id,
         ),
     )

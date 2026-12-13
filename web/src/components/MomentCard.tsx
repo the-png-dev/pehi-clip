@@ -1,5 +1,6 @@
 import { ArrowUpRight, Check, Loader2, Play } from "lucide-react";
 
+import { useI18n } from "../i18n";
 import type { Moment } from "../lib/api";
 import { cn } from "../lib/cn";
 import { duration } from "../lib/format";
@@ -20,6 +21,7 @@ export function MomentCard({
   onMount: (moment: Moment) => void;
   creating: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <article
       className={cn(
@@ -43,7 +45,7 @@ export function MomentCard({
           <button
             type="button"
             onClick={() => onPreview(moment)}
-            aria-label={`Écouter « ${moment.title} »`}
+            aria-label={t("moment.listenAria", { title: moment.title })}
             className="group/poster absolute inset-0 z-10 transition-colors hover:bg-ink/20"
           >
             <span className="absolute bottom-2 left-2.5 grid h-8 w-8 place-items-center rounded-full border border-white/15 bg-ink/70 text-text backdrop-blur transition-transform group-hover/poster:scale-110">
@@ -64,7 +66,7 @@ export function MomentCard({
             <button
               type="button"
               onClick={() => onToggle(moment)}
-              aria-label={moment.selected ? "Ne pas retenir ce passage" : "Retenir ce passage"}
+              aria-label={moment.selected ? t("moment.unkeepAria") : t("moment.keepAria")}
               className={cn(
                 "mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full border transition-colors",
                 moment.selected
@@ -82,7 +84,9 @@ export function MomentCard({
 
           {moment.quote ? (
             <p className="line-clamp-3 text-[13px] leading-relaxed text-muted first-letter:uppercase">
-              « {moment.quote} »
+              {t("quote.open")}
+              {moment.quote}
+              {t("quote.close")}
             </p>
           ) : null}
 
@@ -95,10 +99,10 @@ export function MomentCard({
           <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
             <Button size="sm" variant="primary" onClick={() => onMount(moment)} disabled={creating}>
               {creating ? <Loader2 size={13} className="animate-spin" /> : <ArrowUpRight size={13} />}
-              Monter ce passage
+              {t("moment.mount")}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => onPreview(moment)}>
-              Écouter
+              {t("moment.listen")}
             </Button>
           </div>
         </div>

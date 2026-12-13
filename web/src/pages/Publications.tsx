@@ -15,24 +15,16 @@ import { EmptyState, ErrorBox, PageHeader } from "../components/PageHeader";
 import { StatusPill } from "../components/StatusPill";
 import { Button, buttonVariants } from "../components/ui/button";
 import { Skeleton } from "../components/ui/progress";
+import { useI18n } from "../i18n";
 import { api, type Publication } from "../lib/api";
 import { cn } from "../lib/cn";
+import { dateTime } from "../lib/format";
 import {
   canCancelPublication,
   isPublicationActive,
   isPublicationUpcoming,
   PLATFORM_LABEL,
 } from "../lib/publications";
-
-function formatWhen(value: string): string {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("fr-FR", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
-}
 
 function PublicationRow({
   item,
@@ -45,6 +37,7 @@ function PublicationRow({
   onRetry: (id: string) => void;
   busy: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div className="panel flex flex-wrap items-start justify-between gap-4 p-4">
       <div className="min-w-0 flex-1">
@@ -56,10 +49,10 @@ function PublicationRow({
           </span>
           <span className="mono-num text-[10.5px] text-dim">
             {item.publish_at
-              ? formatWhen(item.publish_at)
+              ? dateTime(item.publish_at)
               : item.uploaded_at
-                ? formatWhen(item.uploaded_at)
-                : formatWhen(item.created_at)}
+                ? dateTime(item.uploaded_at)
+                : dateTime(item.created_at)}
           </span>
           {item.channel ? (
             <span className="text-[10.5px] text-dim">· {item.channel}</span>
@@ -81,7 +74,7 @@ function PublicationRow({
             rel="noreferrer"
             className={buttonVariants({ variant: "ghost", size: "sm" })}
           >
-            <ExternalLink size={13} /> Voir
+            <ExternalLink size={13} /> {t("publications.view")}
           </a>
         ) : null}
         {item.status === "failed" ? (
@@ -92,12 +85,12 @@ function PublicationRow({
             disabled={busy}
           >
             {busy ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />}
-            Relancer
+            {t("common.retry")}
           </Button>
         ) : null}
         {canCancelPublication(item) ? (
           <Button variant="ghost" size="sm" onClick={() => onCancel(item.id)} disabled={busy}>
-            Annuler
+            {t("common.cancel")}
           </Button>
         ) : null}
       </div>
@@ -150,6 +143,7 @@ function Section({
 }
 
 export default function PublicationsPage() {
+  const { t } = useI18n();
   const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -170,7 +164,7 @@ export default function PublicationsPage() {
   const cancel = useMutation({
     mutationFn: (id: string) => api.cancelPublication(id),
     onSuccess: () => {
-      setFeedback({ ok: true, text: "Publication annulée." });
+      setFeedback({ ok: true, text: t("publications.feedback.cancelled") });
       refresh();
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -179,7 +173,7 @@ export default function PublicationsPage() {
   const retry = useMutation({
     mutationFn: (id: string) => api.retryPublication(id),
     onSuccess: () => {
-      setFeedback({ ok: true, text: "Publication relancée." });
+      setFeedback({ ok: true, text: t("publications.feedback.retried") });
       refresh();
     },
     onError: (error) => setFeedback({ ok: false, text: (error as Error).message }),
@@ -214,25 +208,25 @@ export default function PublicationsPage() {
   return (
     <div className="space-y-7">
       <PageHeader
-        eyebrow="Publications"
-        title="Ce qui part sur les réseaux, et quand."
-        subtitle="YouTube publie à l'heure prévue une fois l'envoi fait. TikTok est déclenché par Pehi-Clip à l'échéance : le serveur doit tourner à ce moment-là."
+        eyebrow={t("publications.eyebrow")}
+        title={t("publications.title")}
+        subtitle={t("publications.subtitle")}
         actions={
           <Link
             to="/settings"
             className={buttonVariants({ variant: "secondary", size: "sm" })}
           >
             <Settings2 size={13} />
-            Réglages de publication
+            {t("publications.settingsAction")}
           </Link>
         }
       />
 
       {missing.length > 0 ? (
         <div className="rounded-xl border border-amber/30 bg-amber/10 px-4 py-3 text-[12px] leading-relaxed text-amber">
-          {missing.join(" et ")} non connecté{missing.length > 1 ? "s" : ""}.{" "}
+          {t("publications.notConnected", { platforms: missing.join(" · ") })}{" "}
           <Link to="/settings" className="underline underline-offset-4">
-            Ouvrir les réglages
+            {t("publications.openSettings")}
           </Link>
         </div>
       ) : null}
@@ -251,31 +245,36 @@ export default function PublicationsPage() {
       {publications.length === 0 ? (
         <EmptyState
           icon={<CalendarClock size={18} />}
-          title="Aucune publication"
-          description="Rendez un clip, puis programmez son envoi depuis l'éditeur. Le calendrier et les statuts apparaîtront ici."
+          title={t("publications.empty.title")}
+          description={t("publications.empty.body")}
           action={
             <Link to="/" className={buttonVariants({ variant: "primary" })}>
-              Retour au tableau de bord
+              {t("publications.empty.action")}
             </Link>
           }
         />
       ) : (
         <>
           <Section
-            title="À venir"
-            description={`${upcoming.length} en attente`}
+            title={t("publications.upcoming.title")}
+            description={t("publications.upcoming.count", { n: upcoming.length })}
             items={upcoming}
-            empty="Aucune publication planifiée. Ouvrez un clip rendu et utilisez « Publier »."
+            empty={t("publications.upcoming.empty")}
             onCancel={(id) => cancel.mutate(id)}
             onRetry={(id) => retry.mutate(id)}
             busy={busy}
           />
 
           <Section
-            title="Historique"
-            description={`${history.length} publication(s)`}
+            title={t("publications.history.title")}
+            description={t(
+              history.length === 1
+                ? "publications.history.countOne"
+                : "publications.history.countMany",
+              { n: history.length },
+            )}
             items={history}
-            empty="Rien encore : les envois terminés apparaîtront ici."
+            empty={t("publications.history.empty")}
             onCancel={(id) => cancel.mutate(id)}
             onRetry={(id) => retry.mutate(id)}
             busy={busy}

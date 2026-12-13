@@ -12,9 +12,16 @@ from typing import Any
 
 from .config import AI_PROVIDERS, AiConfig, Settings
 from .errors import ConfigError
+from .i18n import tr
 from .util import now_iso
 
 SETTING_KEY = "ai"
+
+
+def _provider_label(provider_id: str, fallback: str) -> str:
+    key = f"provider.{provider_id}"
+    label = tr(key)
+    return fallback if label == key else label
 
 
 def provider_catalog() -> list[dict[str, Any]]:
@@ -22,7 +29,7 @@ def provider_catalog() -> list[dict[str, Any]]:
     return [
         {
             "id": provider_id,
-            "label": str(meta["label"]),
+            "label": _provider_label(provider_id, str(meta["label"])),
             "default_base_url": str(meta["base_url"]),
             "default_model": str(meta["default_model"]),
             "key_required": bool(meta.get("key_required")),
@@ -64,7 +71,11 @@ def _meta(provider: str) -> dict[str, object]:
     meta = AI_PROVIDERS.get(provider)
     if meta is None:
         raise ConfigError(
-            f"fournisseur IA inconnu : {provider!r} (attendu : {', '.join(AI_PROVIDERS)})"
+            tr(
+                "config.unknown_provider",
+                provider=repr(provider),
+                expected=", ".join(AI_PROVIDERS),
+            )
         )
     return meta
 
@@ -81,15 +92,13 @@ def _validate(
     if provider == "mock":
         return
     if not base_url:
-        raise ConfigError("URL de base requise (ex. https://api.openai.com/v1)")
+        raise ConfigError(tr("config.base_url_required"))
     if not base_url.startswith(("http://", "https://")):
-        raise ConfigError("URL de base invalide : http(s) attendu")
+        raise ConfigError(tr("config.base_url_invalid"))
     if not model:
-        raise ConfigError("modèle requis")
+        raise ConfigError(tr("config.model_required"))
     if require_key and bool(meta.get("key_required")) and not key:
-        raise ConfigError(
-            f"clé API requise pour {meta.get('label') or provider}"
-        )
+        raise ConfigError(tr("config.api_key_required", provider=provider))
 
 
 def _build(

@@ -27,6 +27,7 @@ from urllib.parse import urlencode
 import httpx
 
 from .errors import PublishError
+from .i18n import tr
 from .util import utcnow
 
 AUTHORIZE_URL = "https://www.tiktok.com/v2/auth/authorize/"
@@ -120,7 +121,7 @@ def _error(response: httpx.Response, fallback: str) -> PublishError:
     detail = " — ".join(part for part in (code, message) if part)
     if not detail:
         detail = f"HTTP {response.status_code}"
-    return PublishError(f"{fallback} : {detail}")
+    return PublishError(tr("publish.platform_error", fallback=fallback, detail=detail))
 
 
 def _business(response: httpx.Response, fallback: str) -> dict[str, Any]:
@@ -130,9 +131,13 @@ def _business(response: httpx.Response, fallback: str) -> dict[str, Any]:
     try:
         payload = response.json()
     except ValueError as exc:
-        raise PublishError(f"{fallback} : réponse illisible") from exc
+        raise PublishError(
+            tr("publish.platform_error", fallback=fallback, detail=tr("publish.tiktok_unreadable"))
+        ) from exc
     if not isinstance(payload, dict):
-        raise PublishError(f"{fallback} : réponse inattendue")
+        raise PublishError(
+            tr("publish.platform_error", fallback=fallback, detail=tr("publish.tiktok_unexpected"))
+        )
     error = payload.get("error")
     if isinstance(error, dict) and error.get("code") not in (None, "", "ok", "OK"):
         raise _error(response, fallback)
@@ -143,7 +148,7 @@ def _business(response: httpx.Response, fallback: str) -> dict[str, Any]:
 def _tokens(data: dict[str, Any], refresh_token: str = "") -> dict[str, Any]:
     access = str(data.get("access_token") or "")
     if not access:
-        raise PublishError("TikTok n'a pas renvoyé de jeton d'accès")
+        raise PublishError(tr("publish.tiktok_no_token"))
     expires_in = int(data.get("expires_in") or 86400)
     refresh_expires_in = int(data.get("refresh_expires_in") or 0)
     now = utcnow()
@@ -186,7 +191,7 @@ def exchange_code(
             },
         )
     if response.status_code != 200:
-        raise _error(response, "Échange du code OAuth TikTok refusé")
+        raise _error(response, tr("publish.oauth_exchange_rejected"))
     return _tokens(response.json())
 
 
@@ -208,7 +213,7 @@ def refresh_access_token(
             },
         )
     if response.status_code != 200:
-        raise _error(response, "Rafraîchissement du jeton TikTok refusé")
+        raise _error(response, tr("publish.token_refresh_rejected"))
     return _tokens(response.json(), refresh_token=refresh_token)
 
 
@@ -221,7 +226,7 @@ def user_info(access_token: str, *, http: httpx.Client | None = None) -> dict[st
             headers=_auth(access_token),
         )
     try:
-        data = _business(response, "Profil TikTok indisponible")
+        data = _business(response, tr("publish.tiktok_profile_unavailable"))
     except PublishError:
         return {"open_id": "", "username": "", "display_name": ""}
     user = data.get("user") if isinstance(data.get("user"), dict) else {}
@@ -251,10 +256,10 @@ def upload_video(
     """
     path = Path(path)
     if not path.is_file():
-        raise PublishError("fichier du clip introuvable")
+        raise PublishError(tr("publish.upload_file_missing"))
     size = path.stat().st_size
     if size <= 0:
-        raise PublishError("fichier du clip vide")
+        raise PublishError(tr("publish.upload_file_empty"))
 
     # Un seul bloc si le fichier est plus petit que le minimum TikTok.
     chunk = size if size < MIN_CHUNK else min(max(int(chunk_size), MIN_CHUNK), size)
@@ -283,15 +288,15 @@ def upload_video(
         endpoint = DIRECT_INIT_URL
 
     if on_progress:
-        on_progress(0.02, "Préparation de l'envoi TikTok")
+        on_progress(0.02, tr("progress.tiktok_upload"))
 
     with _client(http) as client:
         response = client.post(endpoint, json=body, headers=_auth(access_token))
-        data = _business(response, "TikTok a refusé l'envoi")
+        data = _business(response, tr("publish.tiktok_upload_rejected"))
         upload_url = str(data.get("upload_url") or "")
         publish_id = str(data.get("publish_id") or "")
         if not upload_url or not publish_id:
-            raise PublishError("TikTok n'a pas renvoyé d'URL d'envoi")
+            raise PublishError(tr("publish.tiktok_no_upload_url"))
 
         offset = 0
         with path.open("rb") as handle:
@@ -309,13 +314,21 @@ def upload_video(
                     },
                 )
                 if response.status_code not in (200, 201, 206):
-                    raise _error(response, "Envoi de la vidéo interrompu par TikTok")
+                    raise _error(response, tr("publish.tiktok_interrupted"))
                 offset += len(block)
                 if on_progress:
-                    on_progress(0.02 + 0.93 * offset / size, "Envoi vers TikTok")
+                    on_progress(
+                        0.02 + 0.93 * offset / size,
+                        tr("progress.tiktok_uploading"),
+                    )
 
     if on_progress:
-        on_progress(0.96, "Traitement par TikTok" if delivery == "direct" else "Dépôt terminé")
+        on_progress(
+            0.96,
+            tr("progress.tiktok_processing")
+            if delivery == "direct"
+            else tr("progress.tiktok_done"),
+        )
     return {
         "publish_id": publish_id,
         "privacy": PRIVACY.get(privacy, "SELF_ONLY") if delivery != "draft" else "",
@@ -334,7 +347,7 @@ def fetch_status(
             json={"publish_id": publish_id},
             headers=_auth(access_token),
         )
-    data = _business(response, "Statut TikTok indisponible")
+    data = _business(response, tr("publish.tiktok_status_unavailable"))
     # TikTok orthographie `publicaly_available_post_id` dans sa réponse.
     post_ids = (
         data.get("publicaly_available_post_id")

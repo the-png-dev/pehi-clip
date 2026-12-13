@@ -108,7 +108,7 @@ def test_worker_marque_le_projet_en_echec(settings, conn) -> None:
     refreshed = repo.get_project(conn, project["id"])
     assert refreshed is not None
     assert refreshed["status"] == "failed"
-    assert "introuvable" in refreshed["error"]
+    assert "not found" in refreshed["error"]
     finished = jobs.get_job(conn, job["id"])
     assert finished is not None
     assert finished["status"] == "failed"

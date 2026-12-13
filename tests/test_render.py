@@ -100,6 +100,50 @@ def test_render_crop_dynamique_sans_virgule(settings, sample_video: Path, monkey
 
 
 @pytest.mark.slow
+def test_render_applique_les_corrections_de_sous_titres(settings, sample_video: Path) -> None:
+    settings.ensure_dirs()
+    project = {
+        "id": "p_edit",
+        "title": "Correction",
+        "source_path": str(sample_video),
+        "width": 640,
+        "height": 360,
+    }
+    clip = {
+        "id": "c_edit",
+        "title": "Correction",
+        "start_time": 0.4,
+        "end_time": 3.0,
+        "aspect": "9:16",
+        "reframe": "blur",
+        "style": {"subtitle_preset": "impact", "hook": "", "progress_bar": False},
+    }
+    segments = [
+        Segment(
+            idx=0,
+            start=0.2,
+            end=3.4,
+            text="Les gens pensent qu'il faut un diplôme.",
+        )
+    ]
+
+    result = render.render_clip(
+        settings,
+        project=project,
+        clip=clip,
+        segments=segments,
+        subtitle_edits=[
+            {"start_time": 0.4, "end_time": 1.6, "text": "Tous les gens"},
+        ],
+    )
+
+    assert Path(result["output_path"]).is_file()
+    ass = (settings.clips_dir / "c_edit.ass").read_text(encoding="utf-8").upper()
+    assert "TOUS" in ass
+    assert "PENSENT" not in ass
+
+
+@pytest.mark.slow
 def test_render_produit_un_mp4_vertical_sous_titre(settings, sample_video: Path) -> None:
     settings.ensure_dirs()
     project = {

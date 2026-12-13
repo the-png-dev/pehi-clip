@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..errors import RenderError
+from ..i18n import tr
 from ..util import clamp
 
 log = logging.getLogger("pehi.reframe")
@@ -45,7 +46,7 @@ class CropPlan:
 
 def target_size(aspect: str) -> tuple[int, int]:
     if aspect not in TARGETS:
-        raise RenderError(f"format de sortie inconnu : {aspect!r}")
+        raise RenderError(tr("reframe.unknown_aspect", aspect=repr(aspect)))
     return TARGETS[aspect]
 
 
@@ -60,11 +61,11 @@ def _detect(
     try:
         import cv2  # import lourd, uniquement au rendu
     except ImportError as exc:  # pragma: no cover
-        raise RenderError("OpenCV absent : impossible de détecter les visages") from exc
+        raise RenderError(tr("reframe.opencv_missing")) from exc
 
     capture = cv2.VideoCapture(str(video))
     if not capture.isOpened():
-        raise RenderError("OpenCV n'arrive pas à ouvrir la vidéo")
+        raise RenderError(tr("reframe.opencv_open"))
     cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
     cascade = cv2.CascadeClassifier(str(cascade_path))
     centers: list[float] = []
@@ -131,7 +132,7 @@ def plan_crop(
 ) -> CropPlan:
     out_w, out_h = target_size(aspect)
     if width <= 0 or height <= 0:
-        raise RenderError("dimensions vidéo inconnues")
+        raise RenderError(tr("reframe.unknown_dimensions"))
     source_ratio = width / height
     target_ratio = out_w / out_h
 

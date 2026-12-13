@@ -2,6 +2,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useI18n } from "../../i18n";
 import { cn } from "../../lib/cn";
 
 export function Dialog({
@@ -19,6 +20,7 @@ export function Dialog({
   children: ReactNode;
   wide?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
@@ -42,7 +44,7 @@ export function Dialog({
             </div>
             <DialogPrimitive.Close className="rounded-full border border-line p-1.5 text-muted transition-colors hover:border-dim hover:text-text">
               <X size={15} />
-              <span className="sr-only">Fermer</span>
+              <span className="sr-only">{t("common.close")}</span>
             </DialogPrimitive.Close>
           </div>
           {children}

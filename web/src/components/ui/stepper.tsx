@@ -1,5 +1,6 @@
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
 
+import { useI18n } from "../../i18n";
 import { cn } from "../../lib/cn";
 
 export interface StepperStep {
@@ -12,7 +13,7 @@ export function Stepper({
   steps,
   value,
   onChange,
-  label = "Étapes",
+  label,
   className,
 }: {
   steps: StepperStep[];
@@ -21,6 +22,7 @@ export function Stepper({
   label?: string;
   className?: string;
 }) {
+  const { t } = useI18n();
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const current = Math.max(
     0,
@@ -59,7 +61,7 @@ export function Stepper({
   return (
     <div
       role="tablist"
-      aria-label={label}
+      aria-label={label ?? t("common.steps")}
       onKeyDown={onKeyDown}
       className={cn(
         "grid gap-px overflow-hidden rounded-xl border border-line bg-line-soft",

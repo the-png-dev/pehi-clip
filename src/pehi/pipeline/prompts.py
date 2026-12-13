@@ -38,16 +38,20 @@ SYSTEM = (
     "7. Vérifie la ligne suivante de la transcription : si l'histoire ou l'argument "
     "continue, la citation est incomplète. Ne commence pas sur un mot de liaison isolé "
     "(« et », « mais », « donc », « alors ») qui appartient à la phrase précédente.\n"
+    "8. Écris `title`, `description` et `justification` dans la langue de la "
+    "transcription, jamais dans une autre langue.\n"
 )
 
 SCHEMA_HINT = (
-    '{"moments": [{"title": "titre accrocheur en français, 60 caractères max", '
-    '"description": "une phrase de synthèse", '
+    '{"moments": [{"title": "titre accrocheur, dans la langue de la transcription, '
+    '60 caractères max", '
+    '"description": "une phrase de synthèse, dans la même langue", '
     f'"category": "{CATEGORY_LIST}", '
     '"quote": "séquence complète, mot pour mot", '
     '"criteria": {"controverse": 0, "emotion": 0, "reaction": 0, '
     '"originality": 0, "autonomy": 0, "informative": 0}, '
-    '"justification": "pourquoi ce passage peut marcher, en 1-2 phrases", '
+    '"justification": "pourquoi ce passage peut marcher, en 1-2 phrases, dans la '
+    'même langue", '
     '"standalone": true, "context_before": "", "context_after": ""}]}'
 )
 

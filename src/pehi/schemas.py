@@ -8,9 +8,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .config import CATEGORIES
+from .i18n import tr
 
 ASPECTS = ("9:16", "1:1", "16:9", "4:5")
 REFRAMES = ("auto", "center", "blur")
+
+
+class LanguagePatch(BaseModel):
+    """Langue de l'interface (en/fr), utilisée aussi par le worker et la CLI."""
+
+    language: str = "en"
 
 
 class ClipCreate(BaseModel):
@@ -24,14 +31,14 @@ class ClipCreate(BaseModel):
     @classmethod
     def _aspect(cls, value: str) -> str:
         if value not in ASPECTS:
-            raise ValueError(f"format inconnu : {value}")
+            raise ValueError(tr("schema.unknown_format", value=value))
         return value
 
     @field_validator("reframe")
     @classmethod
     def _reframe(cls, value: str) -> str:
         if value not in REFRAMES:
-            raise ValueError(f"cadrage inconnu : {value}")
+            raise ValueError(tr("schema.unknown_reframe", value=value))
         return value
 
 
@@ -47,21 +54,21 @@ class ClipPatch(BaseModel):
     @classmethod
     def _aspect(cls, value: str | None) -> str | None:
         if value is not None and value not in ASPECTS:
-            raise ValueError(f"format inconnu : {value}")
+            raise ValueError(tr("schema.unknown_format", value=value))
         return value
 
     @field_validator("reframe")
     @classmethod
     def _reframe(cls, value: str | None) -> str | None:
         if value is not None and value not in REFRAMES:
-            raise ValueError(f"cadrage inconnu : {value}")
+            raise ValueError(tr("schema.unknown_reframe", value=value))
         return value
 
     @field_validator("end_time")
     @classmethod
     def _positive(cls, value: float | None) -> float | None:
         if value is not None and value < 0:
-            raise ValueError("timecode négatif")
+            raise ValueError(tr("schema.negative_timecode"))
         return value
 
 
@@ -76,8 +83,39 @@ class MomentPatch(BaseModel):
     @classmethod
     def _category(cls, value: str | None) -> str | None:
         if value is not None and value not in CATEGORIES:
-            raise ValueError(f"catégorie inconnue : {value}")
+            raise ValueError(tr("schema.unknown_category", value=value))
         return value
+
+
+class SubtitleEdit(BaseModel):
+    """Correction d'une ligne de sous-titre (temps relatifs au clip)."""
+
+    start: float
+    end: float
+    text: str = Field(min_length=1, max_length=500)
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            raise ValueError(tr("schema.subtitle_text_required"))
+        return clean
+
+
+class SubtitlesPatch(BaseModel):
+    edits: list[SubtitleEdit] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> SubtitlesPatch:
+        previous = 0.0
+        for edit in sorted(self.edits, key=lambda item: item.start):
+            if edit.start < 0 or edit.end <= edit.start:
+                raise ValueError(tr("schema.subtitle_span"))
+            if edit.start < previous - 1e-6:
+                raise ValueError(tr("schema.subtitle_overlap"))
+            previous = edit.end
+        return self
 
 
 class AiSettingsPatch(BaseModel):
@@ -130,9 +168,9 @@ class PublicationCreate(BaseModel):
     def _title(cls, value: str) -> str:
         value = (value or "").strip()
         if not value:
-            raise ValueError("titre requis")
+            raise ValueError(tr("schema.title_required"))
         if len(value) > 2200:
-            raise ValueError("titre limité à 2 200 caractères")
+            raise ValueError(tr("schema.title_too_long"))
         return value
 
     @field_validator("description")
@@ -140,7 +178,7 @@ class PublicationCreate(BaseModel):
     def _description(cls, value: str) -> str:
         value = (value or "").strip()
         if len(value) > 4900:
-            raise ValueError("description limitée à 4 900 caractères")
+            raise ValueError(tr("schema.description_too_long"))
         return value
 
     @field_validator("tags")
@@ -152,39 +190,37 @@ class PublicationCreate(BaseModel):
             if not tag:
                 continue
             if len(tag) > 40:
-                raise ValueError("un mot-clé dépasse 40 caractères")
+                raise ValueError(tr("schema.tag_too_long"))
             if tag not in cleaned:
                 cleaned.append(tag)
         if len(cleaned) > 15:
-            raise ValueError("15 mots-clés maximum")
+            raise ValueError(tr("schema.too_many_tags"))
         if sum(len(tag) + 1 for tag in cleaned) > 450:
-            raise ValueError("mots-clés trop longs au total")
+            raise ValueError(tr("schema.tags_total_too_long"))
         return cleaned
 
     @model_validator(mode="after")
     def _platform_rules(self) -> PublicationCreate:
         if self.platform == "youtube":
             if len(self.title) > 100:
-                raise ValueError("titre YouTube limité à 100 caractères")
+                raise ValueError(tr("schema.youtube_title_100"))
             if "<" in self.title or ">" in self.title:
-                raise ValueError("les chevrons sont interdits dans un titre YouTube")
+                raise ValueError(tr("schema.youtube_brackets"))
             if self.privacy == "friends":
-                raise ValueError("la visibilité « amis » est réservée à TikTok")
+                raise ValueError(tr("schema.friends_tiktok_only"))
             self.delivery = "direct"
         else:
             if self.privacy == "unlisted":
-                raise ValueError("TikTok ne propose pas de visibilité « non répertoriée »")
+                raise ValueError(tr("schema.tiktok_no_unlisted"))
 
         if self.mode == "schedule":
             if self.publish_at is None:
-                raise ValueError("date de publication requise")
+                raise ValueError(tr("schema.publish_date_required"))
             moment = self.publish_at
             if moment.tzinfo is None:
                 moment = moment.replace(tzinfo=UTC)
             if moment <= datetime.now(UTC) + timedelta(minutes=1):
-                raise ValueError(
-                    "la date de publication doit être au moins une minute dans le futur"
-                )
+                raise ValueError(tr("schema.publish_date_future"))
             self.publish_at = moment
         else:
             self.publish_at = None

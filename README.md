@@ -1,416 +1,462 @@
 # 🎬 Pehi-Clip
 
-[![Licence : MIT](https://img.shields.io/badge/licence-MIT-brightgreen?style=flat-square)](LICENSE)
-[![Open source](https://img.shields.io/badge/open%20source-oui-blue?style=flat-square)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=flat-square)](LICENSE)
+[![Open source](https://img.shields.io/badge/open%20source-yes-blue?style=flat-square)](LICENSE)
+[![CI](https://github.com/the-png-dev/pehi-clip/actions/workflows/ci.yml/badge.svg)](https://github.com/the-png-dev/pehi-clip/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab?style=flat-square)](pyproject.toml)
 
-**Transformer des lives, podcasts et interviews en clips courts — sans couper au hasard.**
+**English** · [Français](README.fr.md)
 
-**Pehi-Clip est un projet open source, publié sous licence MIT.** Il ne découpe
-pas une vidéo en tranches de trente secondes : il transcrit, comprend ce qui se
-dit, repère les passages qui tiennent debout, vérifie les citations, puis
-construit des clips verticaux sous-titrés. L'utilisateur garde la main : il
-choisit les passages, ajuste les coupes, lance le rendu.
+**Turn livestreams, podcasts, and interviews into short clips — without cutting at random.**
 
-> La valeur ne réside pas dans la capacité à couper une vidéo. Elle réside dans
-> la capacité à savoir quelles parties méritent d'être coupées.
+**Pehi-Clip is open source, released under the MIT license.** It does not slice a
+video into thirty-second chunks: it transcribes, understands what is being said,
+finds the passages that stand on their own, verifies quotes, then builds vertical
+subtitled clips. You stay in control: you pick the moments, adjust the cuts, and
+start the render.
 
-## Ce qui est livré
+> The value is not in the ability to cut a video. It is in knowing which parts
+> deserve to be cut.
 
-- Import **fichier** ou **lien** (yt-dlp), métadonnées ffprobe, audio 16 kHz.
-- Transcription locale **faster-whisper** avec horodatage mot par mot et cache.
-- Analyse **DeepSeek via OpenCode Go** en trois temps (blocs chevauchants,
-  vérification de complétude, classement global), avec citations verbatim
-  vérifiées et séquences non tronquées.
-- Scoring pondéré sur six critères, calculé côté serveur.
-- Coupes **ancrées au mot et à la phrase**, séquences complètes, marges contextuelles, durée contrôlée.
-- Montage ffmpeg : 9:16 / 1:1 / 16:9 / 4:5, recadrage visage (OpenCV), fond flou
-  en repli, sous-titres ASS mot par mot, accroche, watermark, barre de progression.
-- **Publication YouTube et TikTok** : OAuth, upload résumable, `publishAt`
-  natif côté YouTube, ordonnanceur local et mode brouillon côté TikTok.
-- Interface React : tableau de bord, import, cartes de passages, éditeur, réglages.
-- API FastAPI asynchrone (table `jobs` + worker) et CLI Typer équivalente.
-- Mode `mock` déterministe : tout le pipeline fonctionne sans clé IA.
+## What you get
 
-## Démarrage
+- **File or link import** (yt-dlp), ffprobe metadata, 16 kHz audio.
+- Local **faster-whisper** transcription with word-level timestamps and caching.
+- **DeepSeek via OpenCode Go** analysis in three passes (overlapping blocks,
+  completeness check, global ranking), with verified verbatim quotes and
+  untruncated sequences.
+- Weighted scoring across six criteria, computed server-side.
+- **Word- and sentence-anchored cuts**, complete sequences, contextual margins,
+  controlled duration.
+- ffmpeg editing: 9:16 / 1:1 / 16:9 / 4:5, face reframing (OpenCV), blurred
+  background fallback, word-by-word ASS subtitles, hook, watermark, progress bar.
+- **Line-by-line subtitle correction** in the editor: word-level edits are
+  reapplied on the next render, without retranscribing the video.
+- **YouTube and TikTok publishing**: OAuth, resumable upload, native `publishAt`
+  on YouTube, a local scheduler and draft mode on TikTok.
+- **Bilingual interface (English / French)** with an instant switcher; server
+  messages, diagnostics, subtitles presets, and the CLI follow the same choice.
+- React interface: dashboard, import, moment cards, editor, settings.
+- Async FastAPI (a `jobs` table + worker) and an equivalent Typer CLI.
+- Deterministic **`mock` mode**: the whole pipeline works without an AI key.
 
-Prérequis : **Python 3.12+**, [uv](https://docs.astral.sh/uv/), **ffmpeg 7** avec
-libass/drawtext, **Node 20+**, ~2 Go libres (modèle Whisper + node_modules).
+## Languages
+
+English is the primary language: this README, the fallback interface, the API
+messages, and the CLI all start in English.
+
+- The UI detects the browser language (`en`/`fr`), stores the choice in
+  `localStorage`, and a switcher sits in the sidebar and in Settings.
+- API calls send `Accept-Language`; the stored `ui_language` setting also drives
+  background jobs and the CLI.
+- `PEHI_LANG=fr` or `pehi --lang fr …` switches the CLI. `--help` follows
+  `PEHI_LANG` (Typer freezes it at import).
+- AI-generated titles, descriptions, and justifications follow the **transcript
+  language**, not the interface language.
+
+## Quick start
+
+Requirements: **Python 3.12+**, [uv](https://docs.astral.sh/uv/), **ffmpeg 7**
+with libass/drawtext, **Node 20+**, and ~2 GB free (Whisper model + node_modules).
 
 ```bash
-cp .env.example .env          # clé OpenCode Go, ou configuration dans Réglages
+cp .env.example .env          # OpenCode Go key, or configure it in Settings
 make setup                    # uv sync + npm install
-make build                    # compile l'interface
+make build                    # compile the interface
 uv run pehi serve             # http://127.0.0.1:8720
 ```
 
-En développement, deux terminaux :
+For development, use two terminals:
 
 ```bash
-uv run pehi serve             # API + worker sur :8720
-cd web && npm run dev         # interface sur :5173 (proxy /api)
+uv run pehi serve             # API + worker on :8720
+cd web && npm run dev         # interface on :5173 (proxies /api)
 ```
 
-Premier lancement : Whisper télécharge le modèle `small` (~480 Mo) au moment de
-la première transcription. Le cache évite de recommencer.
+First run: Whisper downloads the `small` model (~480 MB) on the first
+transcription. The cache prevents a second download.
 
-## Le pipeline
+### Docker
+
+```bash
+docker build -t pehi-clip .
+docker run --rm -p 8720:8720 -v pehi-data:/data pehi-clip
+```
+
+Media, the SQLite database, and the Whisper model stay in the `/data` volume.
+The image installs ffmpeg with libass and Liberation/DejaVu fonts.
+
+### Wheel
+
+`make wheel` builds the interface, then packages it inside the Python wheel, so
+`pip install pehi-clip-*.whl` serves the UI without Node.
+
+## The pipeline
 
 ### 1. Import
 
-Le fichier original n'est **jamais déplacé** : un lien symbolique est créé dans
-`data/media/<projet>/`. Un import par lien passe par yt-dlp (1080p max, pas de
-playlist). ffprobe récupère durée, dimensions, fps ; l'audio est extrait en PCM
-16 kHz mono.
+The original file is **never moved**: a symbolic link is created in
+`data/media/<project>/`. A link import goes through yt-dlp (1080p max, no
+playlist). ffprobe reads duration, dimensions, and fps; audio is extracted as
+mono 16 kHz PCM.
 
 ### 2. Transcription
 
-`faster-whisper` en local, VAD activé, `word_timestamps=True`. Chaque segment
-porte son texte, ses bornes et ses mots. Le résultat est mis en cache par
-empreinte du fichier + modèle + langue.
+`faster-whisper` runs locally, VAD enabled, `word_timestamps=True`. Each segment
+carries its text, bounds, and words. Results are cached by file fingerprint +
+model + language.
 
-### 3. Compréhension
+### 3. Understanding
 
-Une vidéo de quatre heures ne part jamais en un seul appel :
+A four-hour video never goes into a single call:
 
-1. **Fenêtrage** : blocs d'environ 6 000 caractères, 90 s de recouvrement.
-2. **Passe locale** : le modèle renvoie des candidats JSON avec une citation
-   verbatim et une note 0-10 par critère.
-3. **Garde-fou** : une citation absente du texte du bloc est rejetée. Les
-   timecodes ne viennent pas du modèle, ils viennent des segments retrouvés.
-4. **Complétude** : le prompt exige une séquence entière (mise en situation →
-   chute), et une passe batchée vérifie ensuite si le début ou la fin manque.
-   Les phrases nécessaires sont recopiées verbatim puis ancrées ; un passage
-   dont la séquence complète dépasse le budget est écarté, pas tronqué.
-5. **Passe globale** : déduplication, classement, réécriture des titres. Le
-   modèle voit le début et la fin de chaque citation et privilégie la version
-   la plus complète en cas de doublon.
-6. **Score calculé par nous** (jamais par le modèle) :
+1. **Windowing**: ~6,000-character blocks, 90 s overlap.
+2. **Local pass**: the model returns JSON candidates with a verbatim quote and a
+   0–10 score per criterion.
+3. **Guardrail**: a quote missing from the block text is rejected. Timecodes do
+   not come from the model; they come from the matched segments.
+4. **Completeness**: the prompt requires a whole sequence (setup → payoff), and
+   a batched pass checks whether the start or end is missing. Needed sentences
+   are copied verbatim then anchored; a moment whose complete sequence exceeds
+   the budget is dropped, not truncated.
+5. **Global pass**: deduplication, ranking, title rewriting. The model sees the
+   start and end of each quote and prefers the most complete version of a
+   duplicate.
+6. **Score computed by us** (never by the model):
 
-| Critère | Pondération |
+| Criterion | Weight |
 |---|---:|
-| Potentiel de controverse | 20 |
-| Intensité émotionnelle | 20 |
-| Capacité à susciter des réactions | 20 |
-| Originalité / surprise | 15 |
-| Autonomie du passage | 15 |
-| Valeur informative | 10 |
+| Controversy potential | 20 |
+| Emotional intensity | 20 |
+| Reaction potential | 20 |
+| Originality / surprise | 15 |
+| Standalone value | 15 |
+| Informative value | 10 |
 
-### 4. Sélection
+### 4. Selection
 
-La citation est localisée mot par mot dans la transcription, puis les bornes
-sont ajustées au début et à la fin de la phrase réelle — même quand Whisper a
-coupé cette phrase sur plusieurs segments. Les `context_before` /
-`context_after` fournis par le modèle sont ancrés et inclus, et une phrase de
-conclusion collée (« Donc… ») est rattachée à l'anecdote. Les marges de 0,35 s
-et 0,6 s ne débordent jamais sur le mot voisin.
+The quote is located word by word in the transcript, then the bounds are
+adjusted to the start and end of the actual sentence — even when Whisper split
+that sentence across several segments. The `context_before` / `context_after`
+provided by the model are anchored and included, and a glued conclusion
+(“So…”) is attached to the anecdote. The 0.35 s and 0.6 s margins never spill
+onto the neighboring word.
 
-La durée minimale (12 s) s'obtient en ajoutant des phrases entières, jamais un
-segment coupé. La durée cible reste 90 s ; pour finir une phrase, le clip peut
-aller jusqu'à 95 s (la tolérance de l'API et du rendu). Au-delà, le passage est
-**écarté** : on préfère ne pas produire un clip plutôt que publier une histoire
-coupée.
+The 12 s minimum is reached by adding whole sentences, never a cut segment. The
+target duration stays 90 s; to finish a sentence, a clip may go up to 95 s (the
+API and render tolerance). Beyond that, the moment is **dropped**: better to
+produce no clip than publish a broken story.
 
-### 5. Montage
+### 5. Editing
 
-Une seule passe ffmpeg par clip :
+A single ffmpeg pass per clip:
 
-- **Cadrage** : détection de visage OpenCV sur des images échantillonnées,
-  trajectoire médiane lissée, crop 9:16. Si les visages sont trop rares ou
-  incohérents (moins de 40 % des images), l'image entière reste visible sur un
-  fond flou : on ne fabrique pas un crop à partir d'un point de détection douteux.
-- **Sous-titres ASS animés** : 1-5 mots par ligne, mot prononcé mis en scène
-  (pop, rebond, zoom, shake, karaoké), surlignage couleur / halo / souligné,
-  position bas-milieu-haut, neuf presets dont `hormozi`, `neon` et `vivid`.
-- **Habillage** : accroche en haut pendant 4 s, watermark optionnel, barre de
-  progression.
-- **Export** : H.264 yuv420p, AAC 160 k, `loudnorm` -16 LUFS, `+faststart`,
-  1080×1920 (ou 1080×1080 / 1920×1080 / 1080×1350).
+- **Framing**: OpenCV face detection on sampled frames, smoothed median
+  trajectory, 9:16 crop. If faces are too rare or inconsistent (under 40% of
+  frames), the whole frame stays visible over a blurred background: no crop is
+  invented from a doubtful detection.
+- **Animated ASS subtitles**: 1–5 words per line, the spoken word staged (pop,
+  bounce, zoom, shake, karaoke), color / halo / underline highlight,
+  bottom-middle-top position, nine presets including `hormozi`, `neon`, and
+  `vivid`.
+- **Overlay**: hook at the top for 4 s, optional watermark, progress bar.
+- **Export**: H.264 yuv420p, AAC 160 k, `loudnorm` -16 LUFS, `+faststart`,
+  1080×1920 (or 1080×1080 / 1920×1080 / 1080×1350).
 
-### Sous-titres dynamiques
+### Dynamic subtitles
 
-Le style se règle dans l'éditeur, avec un aperçu animé avant le rendu. Le moteur
-ASS n'ajoute qu'une passe ffmpeg : aucune image intermédiaire.
+The style is set in the editor, with an animated preview before rendering. The
+ASS engine adds only one ffmpeg pass: no intermediate frames.
 
-| Preset | Intention |
+| Preset | Intent |
 |---|---|
-| `impact` | Capitales, mot actif ambre, pop |
-| `clean` | Bas de casse, vert d'eau, zoom discret |
-| `punch` | 2 mots, rouge corail, shake |
-| `hormozi` | Halo épais, jaune citron, contours noirs |
-| `karaoke` | Remplissage natif `\kf` mot par mot |
-| `neon` | Halo cyan et zoom lumineux |
-| `bounce` | Écrasement / détente sur chaque mot |
-| `cinema` | Sobre, souligné, 5 mots par ligne |
-| `vivid` | Couleurs alternées à chaque mot |
+| `impact` | Uppercase, amber active word, pop |
+| `clean` | Lowercase, seafoam green, subtle zoom |
+| `punch` | 2 words, coral red, shake |
+| `hormozi` | Thick halo, lemon yellow, black outlines |
+| `karaoke` | Native `\kf` word-by-word fill |
+| `neon` | Cyan halo and glowing zoom |
+| `bounce` | Squash / release on every word |
+| `cinema` | Sober, underlined, 5 words per line |
+| `vivid` | Alternating colors on every word |
 
-Chaque preset est une base ; le clip peut surcharger l'animation, le
-surlignage, la position, la teinte d'accent, la taille et le nombre de mots. Les
-valeurs invalides ou hors bornes sont ramenées au preset, jamais transmises
-telles quelles à libass.
+Each preset is a baseline; the clip can override the animation, highlight,
+position, accent hue, size, and word count. Invalid or out-of-range values fall
+back to the preset, never passed as-is to libass.
 
-### 6. Publication YouTube et TikTok (optionnelle)
+Subtitles are editable line by line in the editor. Corrections are stored at
+word level, so they survive a change in words-per-line, and the render applies
+them before the ASS layout.
 
-Le clip rendu peut être envoyé sur YouTube ou TikTok depuis l'éditeur. Le worker
-s'en occupe comme d'un rendu : la table `publications` porte la plateforme, le
-titre, la description, la visibilité, le mode d'envoi et l'échéance.
+### 6. YouTube and TikTok publishing (optional)
+
+A rendered clip can be sent to YouTube or TikTok from the editor. The worker
+handles it like a render: the `publications` table carries the platform, title,
+description, visibility, delivery mode, and deadline.
 
 **YouTube**
 
-1. **OAuth** : Réglages → Publication reçoit l'identifiant et le secret d'un
-   client OAuth Google (scope `youtube.upload` + lecture de la chaîne). Le
-   bouton « Connecter YouTube » ouvre le consentement ; le retour OAuth est
-   capté sur `/api/oauth/youtube/callback`. Les jetons restent dans
-   `app_settings` (base locale), jamais dans les réponses API.
-2. **Envoi immédiat** : la vidéo part tout de suite, en publique, non répertoriée
-   ou privée.
-3. **Programmation** : l'envoi démarre immédiatement en privé avec
-   `status.publishAt` ; YouTube rend la vidéo publique à l'heure choisie, même
-   si Pehi-Clip est arrêté. L'upload résumable se fait par blocs de 8 Mio avec
-   reprise en cas de coupure réseau.
+1. **OAuth**: Settings → Publishing takes a Google OAuth client ID and secret
+   (`youtube.upload` scope + channel read). “Connect YouTube” opens consent; the
+   callback lands on `/api/oauth/youtube/callback`. Tokens stay in
+   `app_settings` (local database), never in API responses.
+2. **Immediate upload**: the video goes out right away, public, unlisted, or
+   private.
+3. **Scheduling**: the upload starts immediately as private with
+   `status.publishAt`; YouTube makes the video public at the chosen time, even if
+   Pehi-Clip is stopped. The resumable upload uses 8 MiB chunks and resumes after
+   network interruptions.
 
 **TikTok**
 
-1. **OAuth PKCE** : client key + secret de l'application TikTok (Login Kit),
-   scopes `user.info.basic`, `video.upload`, `video.publish`. Le retour est
-   capté sur `/api/oauth/tiktok/callback`. TikTok exige en général une URL de
-   redirection HTTPS : `TIKTOK_REDIRECT_URI` permet de pointer vers un tunnel
-   (Cloudflare, ngrok…) quand Pehi-Clip reste en local.
-2. **Publication directe** ou **brouillon** : le mode direct publie sur le
-   compte ; le mode brouillon dépose le MP4 dans la boîte de réception TikTok,
-   où l'utilisateur ajoute la couverture et finalise depuis son téléphone.
-3. **Programmation locale** : TikTok n'a pas d'équivalent à `publishAt`. Une
-   publication programmée reste dans la base et le worker déclenche l'envoi à
-   l'échéance. **Le serveur doit donc tourner à ce moment-là.** L'upload se fait
-   par blocs de 10 Mio (minimum 5 Mio par bloc) et le statut définitif est
-   interrogé ensuite (`processing` → `published` ou `failed`).
-4. **Suivi** : la page Publications liste les envois à venir et l'historique,
-   permet d'annuler avant l'envoi et de relancer un échec. Un clip déjà publié
-   doit être supprimé sur la plateforme : l'API ne le retire pas.
+1. **OAuth PKCE**: TikTok client key + secret (Login Kit), scopes
+   `user.info.basic`, `video.upload`, `video.publish`. The callback lands on
+   `/api/oauth/tiktok/callback`. TikTok usually requires an HTTPS redirect URL:
+   `TIKTOK_REDIRECT_URI` can point to a tunnel (Cloudflare, ngrok…) while
+   Pehi-Clip stays local.
+2. **Direct publish** or **draft**: direct mode publishes to the account; draft
+   mode drops the MP4 into the TikTok inbox, where you add the cover and finish
+   from your phone.
+3. **Local scheduling**: TikTok has no `publishAt` equivalent. A scheduled
+   publication stays in the database and the worker triggers the upload at the
+   deadline. **The server must therefore be running at that time.** Uploads use
+   10 MiB chunks (5 MiB minimum) and the final status is polled afterwards
+   (`processing` → `published` or `failed`).
+4. **Tracking**: the Publications page lists upcoming uploads and history, lets
+   you cancel before upload, and retry a failure. A published clip must be
+   deleted on the platform: the API does not remove it.
 
-Une application TikTok non auditée ne peut publier en direct qu'en privé
-(`SELF_ONLY`) ; le mode brouillon contourne cette limite. Côté YouTube, l'API
-comptabilise 1 600 unités par upload sur les 10 000 unités quotidiennes par
-défaut, soit **≈ 6 clips/jour**. Une application OAuth Google en mode « test »
-voit son refresh token expirer au bout de 7 jours ; il faut la passer en
-production (ou reconnecter chaque semaine).
+An unaudited TikTok app can only publish directly to private (`SELF_ONLY`); draft
+mode bypasses that limit. On YouTube, the API charges 1,600 units per upload out
+of the default 10,000 daily units, so **≈ 6 clips/day**. A Google OAuth app in
+“test” mode expires its refresh token after 7 days; move it to production (or
+reconnect weekly).
 
 ## Interface
 
-![Tableau de bord](docs/screenshots/tableau-de-bord.png)
-![Passages détectés](docs/screenshots/passages.png)
-![Éditeur de clip](docs/screenshots/editeur.png)
+![Dashboard](docs/screenshots/tableau-de-bord.png)
+![Detected moments](docs/screenshots/passages.png)
+![Clip editor](docs/screenshots/editeur.png)
 
-| Écran | Rôle |
+| Screen | Role |
 |---|---|
-| **Tableau de bord** | Stats, projets récents, état des traitements |
-| **Nouveau projet** | Dépôt de fichier ou lien, titre, langue |
-| **Projet** | Progression, cartes de passages (score, catégorie, citation, justification), filtre, transcription, clips |
-| **Éditeur** | Points de coupe, format, cadrage, sous-titres animés (preset, animation, halo, position, accent), aperçu, accroche, watermark, rendu, téléchargement, **publication YouTube / TikTok** |
-| **Publications** | Envois à venir, historique, statuts, annulation et relance, par plateforme |
-| **Réglages** | IA, YouTube, TikTok, Whisper, montage, diagnostic, commandes |
+| **Dashboard** | Stats, recent projects, processing state |
+| **New project** | File or link drop, title, spoken language |
+| **Project** | Progress, moment cards (score, category, quote, justification), filter, transcript, clips |
+| **Editor** | Cut points, format, framing, animated subtitles (preset, animation, halo, position, accent), line-by-line subtitle correction, preview, hook, watermark, render, download, **YouTube / TikTok publishing** |
+| **Publications** | Upcoming uploads, history, statuses, cancel/retry, by platform |
+| **Settings** | Interface language, AI, YouTube, TikTok, Whisper, editing, diagnostics, commands |
 
 ## CLI
 
 ```bash
-uv run pehi analyze <fichier-ou-url>        # pipeline complet
-uv run pehi analyze <vidéo> --mock          # sans IA (heuristique locale)
-uv run pehi list                            # projets
-uv run pehi show <projet>                   # passages + clips
-uv run pehi render <projet> --all --aspect 9:16
-uv run pehi render <projet> --all --preset hormozi --animation bounce
+uv run pehi analyze <file-or-url>            # full pipeline
+uv run pehi analyze <video> --mock           # no AI (local heuristic)
+uv run pehi list                             # projects
+uv run pehi show <project>                   # moments + clips
+uv run pehi render <project> --all --aspect 9:16
+uv run pehi render <project> --all --preset hormozi --animation bounce
 uv run pehi clips
-uv run pehi doctor                          # ffmpeg, IA, Whisper, disque
-uv run pehi clean [--all]                   # caches (et médias)
+uv run pehi doctor                           # ffmpeg, AI, Whisper, disk
+uv run pehi clean [--all]                    # caches (and media)
+
+PEHI_LANG=fr uv run pehi list                # French output
+uv run pehi --lang en list                   # English output
 ```
 
 ## Configuration (`.env`)
 
-| Variable | Défaut | Rôle |
+| Variable | Default | Role |
 |---|---|---|
-| `AI_PROVIDER` | `opencode-go` | `opencode-go`, `deepseek`, `custom` ou `mock` |
-| `AI_MODEL` | `deepseek-v4.1-flash` | modèle du fournisseur |
-| `AI_BASE_URL` | — | endpoint libre (fournisseur `custom`) |
-| `AI_API_KEY` | — | clé générique (fournisseur `custom`) |
-| `OPENCODE_API_KEY` | — | clé OpenCode Go |
-| `DEEPSEEK_API_KEY` | — | clé DeepSeek directe |
-| `OPENCODE_SESSION` | dérivée | en-tête `x-opencode-session` |
+| `AI_PROVIDER` | `opencode-go` | `opencode-go`, `deepseek`, `custom`, or `mock` |
+| `AI_MODEL` | `deepseek-v4.1-flash` | provider model |
+| `AI_BASE_URL` | — | free endpoint (`custom` provider) |
+| `AI_API_KEY` | — | generic key (`custom` provider) |
+| `OPENCODE_API_KEY` | — | OpenCode Go key |
+| `DEEPSEEK_API_KEY` | — | direct DeepSeek key |
+| `OPENCODE_SESSION` | derived | `x-opencode-session` header |
 | `WHISPER_MODEL` | `small` | `tiny`, `base`, `small`, `medium` |
-| `WHISPER_DEVICE` | `cpu` | `cpu` ou `mps` (expérimental, ~2× sur M1) |
-| `WHISPER_COMPUTE_TYPE` | `int8` | quantification CTranslate2 |
-| `LANGUAGE` | `fr` | langue parlée ; vide = auto |
-| `WINDOW_CHARS` / `WINDOW_OVERLAP_S` | 6000 / 90 | découpage de l'analyse |
-| `AI_COMPLETENESS_PASS` | `true` | vérifie débuts/fins et ajoute les phrases manquantes (une requête en plus) |
-| `MAX_MOMENTS` | 12 | passages conservés |
-| `CLIP_MIN_S` / `CLIP_MAX_S` | 12 / 90 | bornes de durée |
-| `SUBTITLE_PRESET` | `impact` | style par défaut (`impact`, `clean`, `punch`, `hormozi`, `karaoke`, `neon`, `bounce`, `cinema`, `vivid`) |
-| `FONT_FAMILY` | `Helvetica Neue` | police libass |
-| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` | — | client OAuth Google (ou Réglages → Publication) |
-| `PUBLIC_BASE_URL` | `http://127.0.0.1:8720` | URL utilisée pour les URI de retour OAuth |
-| `YOUTUBE_CATEGORY_ID` | `22` | catégorie YouTube (22 = People & Blogs) |
-| `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` | — | client Login Kit TikTok (ou Réglages → Publication) |
-| `TIKTOK_REDIRECT_URI` | — | URI de retour TikTok explicite (HTTPS, tunnel…) |
-| `DATA_DIR` / `DB_PATH` | `data` / `data/pehi.sqlite` | stockage local |
+| `WHISPER_DEVICE` | `cpu` | `cpu` or `mps` (experimental, ~2× on M1) |
+| `WHISPER_COMPUTE_TYPE` | `int8` | CTranslate2 quantization |
+| `LANGUAGE` | `fr` | spoken language; empty = auto-detect |
+| `WINDOW_CHARS` / `WINDOW_OVERLAP_S` | 6000 / 90 | analysis windowing |
+| `AI_COMPLETENESS_PASS` | `true` | checks starts/ends and adds missing sentences (one extra request) |
+| `MAX_MOMENTS` | 12 | moments kept |
+| `CLIP_MIN_S` / `CLIP_MAX_S` | 12 / 90 | duration bounds |
+| `SUBTITLE_PRESET` | `impact` | default style (`impact`, `clean`, `punch`, `hormozi`, `karaoke`, `neon`, `bounce`, `cinema`, `vivid`) |
+| `FONT_FAMILY` | `Helvetica Neue` | libass font |
+| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` | — | Google OAuth client (or Settings → Publishing) |
+| `PUBLIC_BASE_URL` | `http://127.0.0.1:8720` | base URL for OAuth redirect URIs |
+| `YOUTUBE_CATEGORY_ID` | `22` | YouTube category (22 = People & Blogs) |
+| `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` | — | TikTok Login Kit client (or Settings → Publishing) |
+| `TIKTOK_REDIRECT_URI` | — | explicit TikTok redirect URI (HTTPS, tunnel…) |
+| `DATA_DIR` / `DB_PATH` | `data` / `data/pehi.sqlite` | local storage |
+| `PEHI_LANG` | — | fallback language for the CLI and API (`en`/`fr`); otherwise the stored UI language |
 
-OpenCode Go exige l'en-tête `x-opencode-session` (sans lui : `400
-MissingSessionID`) et facture les tokens de raisonnement. Le client envoie
-`reasoning_effort: "none"` et rejoue sans ce levier si le serveur le refuse.
+OpenCode Go requires the `x-opencode-session` header (without it: `400
+MissingSessionID`) and bills reasoning tokens. The client sends
+`reasoning_effort: "none"` and retries without it if the server refuses.
 
-### Changer d'IA sans redémarrer
+### Switching AI without restarting
 
-**Réglages → Intelligence** permet de choisir le fournisseur, le modèle et la
-clé. Quatre fournisseurs : OpenCode Go, DeepSeek, **Compatible OpenAI** (URL
-libre : OpenRouter, Groq, Ollama, LM Studio, vLLM…) et le mode hors-ligne.
+**Settings → Intelligence** lets you choose the provider, model, and key. Four
+providers: OpenCode Go, DeepSeek, **OpenAI-compatible** (free URL: OpenRouter,
+Groq, Ollama, LM Studio, vLLM…) and offline mode.
 
-- **Charger les modèles** interroge `GET /models` de l'endpoint et alimente le
-  champ modèle (liste filtrable). Sur OpenCode Go, 36 modèles sont exposés.
-- **Tester la connexion** valide la clé sans enregistrer.
-- La configuration enregistrée est stockée dans `data/pehi.sqlite` (table
-  `app_settings`), **jamais renvoyée par l'API** (seule une terminaison masquée
-  est exposée), et prioritaire sur le `.env`. « Revenir au .env » l'efface.
-- Elle est relue **au début de chaque analyse** : aucun redémarrage du serveur.
-  La transcription et les clips ne dépendent pas de ce réglage.
+- **Load models** calls the endpoint's `GET /models` and feeds the model field (a
+  filterable list). OpenCode Go exposes 36 models.
+- **Test connection** validates the key without saving.
+- The saved configuration is stored in `data/pehi.sqlite` (`app_settings` table),
+  **never returned by the API** (only a masked suffix is exposed), and takes
+  priority over `.env`. “Back to .env” clears it.
+- It is re-read **at the start of every analysis**: no server restart. The
+  transcription and clips do not depend on this setting.
 
-Ne partage pas `data/pehi.sqlite` si tu y as enregistré une clé : elle y est
-stockée en clair, comme dans un `.env` local.
+Do not share `data/pehi.sqlite` if you stored a key there: it is stored in
+plaintext, like a local `.env`.
 
-## Architecture du code
+## Code architecture
 
 ```
 src/pehi/
-├─ api.py            FastAPI, streaming Range, service du build React
-├─ cli.py            commandes Typer/Rich
-├─ config.py         Settings (pydantic-settings) + contrats fournisseurs
-├─ ai_config.py      configuration IA à chaud : base, .env, masquage, validation
-├─ youtube.py        OAuth Google, upload résumable, publishAt
-├─ tiktok.py         OAuth PKCE, init direct/inbox, upload, statut
-├─ publications.py   réglages OAuth, jetons, ordonnanceur, exécution
-├─ db.py             schéma SQLite idempotent (WAL)
-├─ repo.py           accès projets / segments / passages / clips / publications
-├─ jobs.py           file de travaux atomique
-├─ worker.py         exécution des jobs, états, reprise
-├─ models.py         modèles Pydantic (segment, critères, passage)
+├─ api.py            FastAPI, Range streaming, serves the React build
+├─ cli.py            Typer/Rich commands
+├─ config.py         Settings (pydantic-settings) + provider contracts
+├─ ai_config.py      hot AI configuration: database, .env, masking, validation
+├─ i18n.py           locale negotiation, EN/FR messages, stored UI language
+├─ youtube.py        Google OAuth, resumable upload, publishAt
+├─ tiktok.py         PKCE OAuth, direct/inbox init, upload, status
+├─ publications.py   OAuth settings, tokens, scheduler, execution
+├─ subtitle_editing.py  editable subtitle view (word-level corrections)
+├─ db.py             idempotent SQLite schema (WAL)
+├─ repo.py           projects / segments / moments / clips / publications
+├─ jobs.py           atomic job queue
+├─ worker.py         job execution, states, recovery
+├─ models.py         Pydantic models (segment, criteria, moment)
 ├─ ai/
-│  ├─ client.py      OpenAI-compatible : OpenCode Go, DeepSeek
-│  └─ mock.py        analyse heuristique hors-ligne
+│  ├─ client.py      OpenAI-compatible: OpenCode Go, DeepSeek
+│  └─ mock.py        offline heuristic analysis
 └─ pipeline/
    ├─ ingest.py      ffprobe, yt-dlp, audio, poster
    ├─ transcribe.py  faster-whisper + cache
-   ├─ prompts.py     prompts FR, schéma JSON, grille
-   ├─ analyze.py     fenêtres, passes locales/globale
-   ├─ select.py      ancrage mot/phrase, complétude, marges, déduplication
-   ├─ reframe.py     détection visage, plan de crop
-   ├─ subtitles.py   ASS mot par mot, accroche, watermark
-   └─ render.py      graphe ffmpeg et rendu
-web/src/             React 19 + TypeScript + Tailwind 4
+   ├─ prompts.py     prompts, JSON schema, scoring grid
+   ├─ analyze.py     windows, local/global passes
+   ├─ select.py      word/sentence anchoring, completeness, margins, dedupe
+   ├─ reframe.py     face detection, crop plan
+   ├─ subtitles.py   word-by-word ASS, hook, watermark
+   └─ render.py      ffmpeg graph and render
+web/src/             React 19 + TypeScript + Tailwind 4, EN/FR dictionaries
 ```
 
-Le worker peut tourner dans le processus de l'API (fil de fond) ou séparément
-(`pehi work`). Remplacer SQLite par une vraie file (Redis/Celery) ne touche ni
-les moteurs ni l'API : seule la table `jobs` change d'implémentation.
+The worker can run inside the API process (background thread) or separately
+(`pehi work`). Replacing SQLite with a real queue (Redis/Celery) touches neither
+the engines nor the API: only the `jobs` table implementation changes.
 
 ## Tests
 
 ```bash
 uv run ruff check .
-uv run pytest                 # suite complète, dont trois rendus MP4 réels
+uv run pytest                 # full suite, including three real MP4 renders
 cd web && npm run build       # typecheck + build
+make check                    # ruff + pytest + React typecheck
 ```
 
-Les tests couvrent : localisation des citations, ancrage au mot et à la phrase,
-débuts/fins coupés par Whisper, chute « Donc… », contexte avant/après, refus
-d'une séquence trop longue, fusion des bornes, passe de complétude, top-up de la
-passe globale, fenêtre d'analyse en échec non fatale, durée et marges,
-déduplication, fenêtrage, parsing tolérant des réponses du modèle, contrat
-OpenCode Go, ASS, placement des mots, import (sans déplacement du fichier),
-cycle des jobs, pipeline worker complet (transcription simulée), échec de rendu
-non fatal, API et streaming Range, cadrage (visage stable, détections
-incohérentes, crop mobile sans virgule dans l'expression ffmpeg), trois rendus
-verticaux vérifiés à ffprobe, et publications YouTube / TikTok (URL OAuth,
-échange et rafraîchissement de jetons, PKCE, upload résumable par blocs, erreurs
-de quota, échéance `publishAt`, ordonnanceur local TikTok, polling de statut,
-échec d'envoi non fatal pour le clip).
+CI runs ruff, pytest, the React typecheck/build, and the Docker image on every
+push and pull request (`.github/workflows/ci.yml`).
 
-## Mesures sur cette machine (M1, 8 cœurs, 16 Go)
+Coverage includes: quote location, word and sentence anchoring, starts/ends cut
+by Whisper, the “So…” payoff, before/after context, refusing an overlong
+sequence, bound merging, the completeness pass, global-pass top-up, non-fatal
+analysis window failure, duration and margins, deduplication, windowing,
+tolerant model-response parsing, the OpenCode Go contract, ASS, word placement,
+import (without moving the file), job lifecycle, full worker pipeline (simulated
+transcription), non-fatal render failure, API and Range streaming, reframing
+(stable face, inconsistent detections, moving crop without a comma in the ffmpeg
+expression), three vertical renders verified with ffprobe, YouTube / TikTok
+publications (OAuth URL, token exchange and refresh, PKCE, chunked resumable
+upload, quota errors, `publishAt` deadline, TikTok local scheduler, status
+polling, non-fatal upload failure for the clip), word-level subtitle edits, and
+EN/FR locale negotiation with dictionary parity.
 
-| Étape | Mesure |
+## Measurements on this machine (M1, 8 cores, 16 GB)
+
+| Step | Measurement |
 |---|---|
-| Whisper `small` int8, VAD, mots horodatés | 53 s d'audio en **11,1 s** (~4,8× temps réel) |
-| Chargement du modèle déjà en cache | 1,5 s |
-| Analyse DeepSeek (1 fenêtre + sélection + complétude) | ~15-20 s, 2 requêtes |
-| Rendu 1080×1920 d'un clip de 28 s (veryfast, fond flou) | **11,7 s** |
-| Poids du modèle Whisper sur disque | 464 Mo |
+| Whisper `small` int8, VAD, timestamped words | 53 s of audio in **11.1 s** (~4.8× real time) |
+| Loading the already-cached model | 1.5 s |
+| DeepSeek analysis (1 window + selection + completeness) | ~15–20 s, 2 requests |
+| 1080×1920 render of a 28 s clip (veryfast, blurred background) | **11.7 s** |
+| Whisper model size on disk | 464 MB |
 
-Extrapolation : un live de 4 h demande ~50 min de transcription sur ce Mac, plus
-quelques minutes d'analyse et de rendu.
+Extrapolation: a 4 h livestream needs ~50 min of transcription on this Mac, plus
+a few minutes of analysis and rendering.
 
-## Limites connues
+## Known limits
 
-- **Pas de diarisation** : `speaker_id` existe mais reste vide (pyannote
-  demanderait un token Hugging Face et ~1 Go de modèles). Le recadrage suit le
-  visage dominant, pas « qui parle ».
-- **Trajectoire de recadrage linéaire** entre le début et la fin du clip, et
-  seulement quand la détection est fiable. En dessous de 40 % d'images avec un
-  visage cohérent, le rendu passe en fond flou. Un locuteur qui va et vient n'est
-  pas suivi image par image.
-- **Sous-titres non éditables** dans l'interface : ils sont générés, affichés et
-  brûlés ; leur correction manuelle est la prochaine étape.
-- **Import par lien** : uniquement du contenu dont tu as les droits ; la source
-  doit rester accessible pendant le traitement.
-- **Vitesse** : Whisper `small` sur ce Mac M1 traite environ cinq fois le temps
-  réel (mesuré : 53 s en 11 s). Un live de 4 h demande ~50 min de transcription.
-- **Disque** : le modèle Whisper et les clips s'accumulent ; `pehi clean --all`
-  nettoie les médias sans toucher à la base.
-- **Séquences trop longues** : une histoire complète qui dépasse 95 s (90 s de
-  cible + 5 s de tolérance) est écartée plutôt que coupée. Pour la garder,
-  augmente `CLIP_MAX_S` ou découpe-la à la main dans l'éditeur.
-- **TikTok programmé = serveur allumé** : TikTok n'a pas de `publishAt`. Une
-  publication programmée est déclenchée par le worker à l'échéance ; si
-  Pehi-Clip est arrêté à ce moment-là, l'envoi attend le prochain démarrage.
-  Les applications TikTok non auditées sont limitées aux publications privées
-  en mode direct (passer par le mode brouillon pour publier depuis l'app).
-- **Quota YouTube** : ≈ 6 envois par jour avec le quota API par défaut, et une
-  application OAuth en mode test perd son refresh token au bout de 7 jours.
+- **No diarization**: `speaker_id` exists but stays empty (pyannote would need a
+  Hugging Face token and ~1 GB of models). Reframing follows the dominant face,
+  not “who is speaking”.
+- **Linear reframing trajectory** between the start and end of the clip, and only
+  when detection is reliable. Below 40% of frames with a consistent face, the
+  render falls back to a blurred background. A speaker moving back and forth is
+  not tracked frame by frame.
+- **Subtitle correction**: the editor rewrites whole lines (the API stores the
+  correction at word level); retiming an individual word is not exposed in the
+  interface.
+- **Link import**: only content you have the rights to; the source must stay
+  online while it is processed.
+- **Speed**: Whisper `small` on this M1 Mac runs at about five times real time
+  (measured: 53 s in 11 s). A 4 h livestream needs ~50 min of transcription.
+- **Disk**: the Whisper model and clips accumulate; `pehi clean --all` clears
+  media without touching the database.
+- **Overlong sequences**: a complete story over 95 s (90 s target + 5 s
+  tolerance) is dropped rather than cut. To keep it, raise `CLIP_MAX_S` or trim
+  it manually in the editor.
+- **Scheduled TikTok = server on**: TikTok has no `publishAt`. A scheduled
+  publication is triggered by the worker at the deadline; if Pehi-Clip is stopped
+  at that moment, the upload waits for the next start. Unaudited TikTok apps are
+  limited to private direct posts (use draft mode to publish from the app).
+- **YouTube quota**: ≈ 6 uploads/day with the default API quota, and a test-mode
+  OAuth app loses its refresh token after 7 days.
 
-## Dépannage
+## Troubleshooting
 
-| Symptôme | Piste |
+| Symptom | Lead |
 |---|---|
-| `MissingSessionID` | `OPENCODE_API_KEY` absente ou mauvais fournisseur |
-| `clé refusée (401/403)` | clé OpenCode Go invalide ou forfait inactif |
-| `Insufficient Balance` | compte DeepSeek direct sans solde → repasser en `opencode-go` |
-| Analyse vide | passe en `--mock` pour vérifier le reste du pipeline |
-| Rendu très lent | `preset`/`crf` dans `.env`, ou clip trop long |
-| Téléchargement Whisper bloqué | relance avec `HF_HUB_DISABLE_XET=1` (le CDN simple passe mieux que Xet sur certains réseaux) |
-| `transcription échouée : metadata_errors` | PyAV 19 a retiré l'argument ; le projet épingle `av<17` |
-| `espace disque insuffisant` | `uv run pehi clean --all` |
-| YouTube : `redirect_uri_mismatch` | l'URI affichée dans Réglages doit être déclarée à l'identique dans Google Cloud Console |
-| YouTube : `quotaExceeded` | quota API atteint (~6 envois/jour) — attendre le lendemain ou demander une augmentation |
-| YouTube : `invalid_grant` au refresh | refresh token expiré (mode test, 7 jours) — reconnecter le compte |
-| TikTok : `redirect_uri` refusée | l'URI doit être enregistrée dans le portail et souvent en HTTPS (`TIKTOK_REDIRECT_URI`) |
-| TikTok : `scope` / `unauthorized` | ajouter Login Kit + Content Posting API et les scopes, puis reconnecter |
-| TikTok : `spam_risk_too_many_posts` | limite de publications TikTok atteinte — attendre |
-| TikTok : `privacy_level` refusé | application non auditée : publier en privé ou passer par le mode brouillon |
+| `MissingSessionID` | `OPENCODE_API_KEY` missing or wrong provider |
+| `key rejected (401/403)` | invalid OpenCode Go key or inactive plan |
+| `Insufficient Balance` | direct DeepSeek account with no balance → switch back to `opencode-go` |
+| Empty analysis | use `--mock` to check the rest of the pipeline |
+| Very slow render | `preset`/`crf` in `.env`, or a clip that is too long |
+| Whisper download stuck | retry with `HF_HUB_DISABLE_XET=1` (the plain CDN works better than Xet on some networks) |
+| `transcription failed: metadata_errors` | PyAV 19 removed the argument; the project pins `av<17` |
+| `not enough disk space` | `uv run pehi clean --all` |
+| YouTube: `redirect_uri_mismatch` | the URI shown in Settings must be declared identically in Google Cloud Console |
+| YouTube: `quotaExceeded` | API quota reached (~6 uploads/day) — wait until tomorrow or request an increase |
+| YouTube: `invalid_grant` on refresh | refresh token expired (test mode, 7 days) — reconnect the account |
+| TikTok: `redirect_uri` refused | the URI must be registered in the portal and is usually HTTPS (`TIKTOK_REDIRECT_URI`) |
+| TikTok: `scope` / `unauthorized` | add Login Kit + Content Posting API and the scopes, then reconnect |
+| TikTok: `spam_risk_too_many_posts` | TikTok publication limit reached — wait |
+| TikTok: `privacy_level` refused | unaudited app: publish privately or use draft mode |
 
-## Open source et contributions
+## Open source and contributions
 
-Pehi-Clip est un **logiciel open source** distribué sous **licence MIT** — voir
-[LICENSE](LICENSE). Concrètement, tu peux :
+Pehi-Clip is **open-source software** distributed under the **MIT license** — see
+[LICENSE](LICENSE). In practice, you can:
 
-- l'utiliser sans limite, y compris pour des projets commerciaux ;
-- le modifier et le redistribuer ;
-- l'auto-héberger, sans dépendre d'un service tiers.
+- use it without limits, including for commercial projects;
+- modify and redistribute it;
+- self-host it, without depending on a third-party service.
 
-Seule condition : conserver l'avis de copyright et la permission dans les copies
-ou parties substantielles du logiciel.
+The only condition: keep the copyright notice and permission in copies or
+substantial portions of the software.
 
-Les contributions sont bienvenues : bug, idée, amélioration du pipeline ou de
-l'interface. Ouvre une issue pour en discuter, puis une pull request. Avant
-d'envoyer :
+Contributions are welcome: bugs, ideas, pipeline or interface improvements. Open
+an issue to discuss it, then a pull request. Before submitting:
 
 ```bash
-make check   # ruff + pytest + typecheck React
+make check   # ruff + pytest + React typecheck
 ```
 
-Si tu publies une version modifiée, garde l'avis de copyright d'origine (et, par
-courtoisie, un lien vers ce dépôt).
+If you publish a modified version, keep the original copyright notice (and, as a
+courtesy, a link back to this repository).

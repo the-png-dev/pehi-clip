@@ -28,11 +28,12 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
-from . import __version__, ai_config, jobs, publications, repo
+from . import __version__, ai_config, i18n, jobs, publications, repo, subtitle_editing
 from .ai import AiClient
 from .config import Settings
 from .db import connect, init_db
 from .errors import PehiError
+from .models import Segment
 from .pipeline.ingest import grab_poster
 from .pipeline.reframe import TARGETS
 from .pipeline.subtitles import (
@@ -48,8 +49,10 @@ from .schemas import (
     AiSettingsPatch,
     ClipCreate,
     ClipPatch,
+    LanguagePatch,
     MomentPatch,
     PublicationCreate,
+    SubtitlesPatch,
     TiktokSettingsPatch,
     YoutubeSettingsPatch,
 )
@@ -69,6 +72,14 @@ def _root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def _dist_dir() -> Path:
+    """Build React : embarqué dans le wheel (pehi/web) ou dans le dépôt."""
+    packaged = Path(__file__).resolve().parent / "web"
+    if (packaged / "index.html").is_file():
+        return packaged
+    return _root() / "web" / "dist"
+
+
 def _unlink(value: str | Path | None) -> None:
     if not value:
         return
@@ -78,12 +89,12 @@ def _unlink(value: str | Path | None) -> None:
 def _safe_url_name(url: str) -> str:
     parsed = urlparse(url)
     name = Path(parsed.path).stem.replace("-", " ").replace("_", " ").strip()
-    return name[:80] or parsed.netloc or "Vidéo importée"
+    return name[:80] or parsed.netloc or i18n.tr("api.default_project_title")
 
 
 def _range_response(path: Path, request: Request) -> Any:
     if not path.is_file():
-        raise HTTPException(404, "fichier introuvable")
+        raise HTTPException(404, i18n.tr("api.file_not_found"))
     size = path.stat().st_size
     media_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
@@ -95,7 +106,7 @@ def _range_response(path: Path, request: Request) -> Any:
     start_raw, end_raw = match.groups()
     if start_raw == "" and end_raw == "":
         return JSONResponse(
-            {"detail": "plage invalide"}, status_code=416, headers={"Content-Range": f"bytes */{size}"}
+            {"detail": i18n.tr("api.invalid_range")}, status_code=416, headers={"Content-Range": f"bytes */{size}"}
         )
     if start_raw == "":
         length = int(end_raw)
@@ -107,7 +118,7 @@ def _range_response(path: Path, request: Request) -> Any:
     end = min(end, size - 1)
     if start >= size or start > end:
         return JSONResponse(
-            {"detail": "plage hors fichier"},
+            {"detail": i18n.tr("api.range_outside")},
             status_code=416,
             headers={"Content-Range": f"bytes */{size}"},
         )
@@ -139,6 +150,10 @@ def create_app(
     settings = settings or Settings()
     settings.ensure_dirs()
     init_db(settings.db_path)
+    if settings.pehi_lang:
+        i18n.set_locale(settings.pehi_lang)
+    else:
+        i18n.set_locale(i18n.DEFAULT_LOCALE)
     log.info("base %s — IA %s", settings.db_path, settings.ai_provider)
 
     @asynccontextmanager
@@ -153,7 +168,7 @@ def create_app(
     app = FastAPI(
         title="Pehi-Clip",
         version=__version__,
-        description="Transformer des vidéos longues en clips courts",
+        description=i18n.tr("api.description"),
         lifespan=lifespan,
     )
     app.state.settings = settings
@@ -169,6 +184,17 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def _locale_middleware(request: Request, call_next):
+        """Chaque requête parle la langue annoncée par le client."""
+        locale = i18n.locale_from_header(request.headers.get("accept-language"))
+        token = i18n.set_locale(locale) if locale else None
+        try:
+            return await call_next(request)
+        finally:
+            if token is not None:
+                i18n.reset_locale(token)
 
     def get_conn():
         conn = connect(settings.db_path, check_same_thread=False)
@@ -224,14 +250,39 @@ def create_app(
     def require_project(conn, project_id: str) -> dict:
         project = repo.get_project(conn, project_id)
         if project is None:
-            raise HTTPException(404, "projet introuvable")
+            raise HTTPException(404, i18n.tr("api.project_not_found"))
         return project
 
     def require_clip(conn, clip_id: str) -> dict:
         clip = repo.get_clip(conn, clip_id)
         if clip is None:
-            raise HTTPException(404, "clip introuvable")
+            raise HTTPException(404, i18n.tr("api.clip_not_found"))
         return clip
+
+    def clip_segments(conn, project_id: str) -> list[Segment]:
+        return [
+            Segment(
+                idx=row["idx"],
+                start=row["start_time"],
+                end=row["end_time"],
+                text=row["text"],
+                words=row["words"],
+                speaker_id=row.get("speaker_id") or "",
+            )
+            for row in repo.get_segments(conn, project_id)
+        ]
+
+    def clip_subtitle_state(conn, clip: dict) -> dict:
+        project = require_project(conn, clip["project_id"])
+        style = clip.get("style") or {}
+        return subtitle_editing.clip_subtitles(
+            clip_segments(conn, project["id"]),
+            start=float(clip["start_time"]),
+            end=float(clip["end_time"]),
+            preset=str(style.get("subtitle_preset") or settings.subtitle_preset),
+            style_overrides=style.get("subtitle_style") or {},
+            edits=repo.list_subtitle_edits(conn, clip["id"]),
+        )
 
     # ------------------------------------------------------------------ santé
     @app.get("/api/health")
@@ -248,7 +299,7 @@ def create_app(
             },
             "whisper": probe_model(settings),
             "disk_free_gb": round(free_disk_gb(settings.data_dir), 1),
-            "web_built": (_root() / "web" / "dist" / "index.html").is_file(),
+            "web_built": (_dist_dir() / "index.html").is_file(),
         }
 
     @app.get("/api/settings")
@@ -257,6 +308,7 @@ def create_app(
         ai["allow_url_import"] = settings.allow_url_import
         return {
             "ai": ai,
+            "language": i18n.get_ui_language(conn),
             "publications": {
                 "youtube": publications.describe(settings, conn),
                 "tiktok": publications.describe_tiktok(settings, conn),
@@ -281,11 +333,16 @@ def create_app(
             },
         }
 
+    @app.put("/api/settings/language")
+    def update_language(body: LanguagePatch, conn=Depends(get_conn)) -> dict:
+        """Enregistre la langue de l'interface pour le worker et la CLI."""
+        return {"language": i18n.set_ui_language(conn, body.language)}
+
     @app.put("/api/settings/ai")
     def update_ai(body: AiSettingsPatch, conn=Depends(get_conn)) -> dict:
         """Enregistre fournisseur / modèle / URL / clé. La clé n'est jamais renvoyée."""
         if not body.provider:
-            raise HTTPException(400, "fournisseur requis")
+            raise HTTPException(400, i18n.tr("api.provider_required"))
         config = ai_config.save(
             settings,
             conn,
@@ -345,7 +402,7 @@ def create_app(
         """Retour de Google : échange le code, stocke les jetons, revient à l'UI."""
         if error:
             return RedirectResponse(
-                f"/settings?youtube=error&message={quote(error)}", status_code=302
+                f"/settings?youtube=error&message={quote(i18n.tr('api.youtube_auth_failed', error=error))}", status_code=302
             )
         try:
             info = publications.handle_callback(settings, conn, state=state, code=code)
@@ -395,7 +452,7 @@ def create_app(
         failure = error_description or error
         if failure:
             return RedirectResponse(
-                f"/settings?tiktok=error&message={quote(failure)}", status_code=302
+                f"/settings?tiktok=error&message={quote(i18n.tr('api.tiktok_auth_failed', error=failure))}", status_code=302
             )
         try:
             info = publications.handle_tiktok_callback(
@@ -468,23 +525,23 @@ def create_app(
                 "detail": _version("ffprobe"),
             },
             {
-                "label": f"IA — {ai_view['provider']}",
+                "label": i18n.tr("doctor.ai", provider=ai_view["provider"]),
                 "ok": bool(ai_view["ok"]),
                 "detail": str(ai_view["detail"] or ai_view.get("model") or ""),
             },
             {
-                "label": f"Whisper — {settings.whisper_model}",
+                "label": i18n.tr("doctor.whisper", model=settings.whisper_model),
                 "ok": True,
                 "detail": (
-                    f"{probe_model(settings)['size_mb']} Mo déjà téléchargés"
+                    i18n.tr("doctor.downloaded", size=probe_model(settings)["size_mb"])
                     if probe_model(settings)["downloaded"]
-                    else "téléchargé au premier usage"
+                    else i18n.tr("doctor.first_use")
                 ),
             },
             {
-                "label": "Disque",
+                "label": i18n.tr("doctor.disk"),
                 "ok": free_disk_gb(settings.data_dir) > 0.6,
-                "detail": f"{free_disk_gb(settings.data_dir):.1f} Go libres",
+                "detail": i18n.tr("doctor.free", gb=free_disk_gb(settings.data_dir)),
             },
         ]
         value = {"ok": all(item["ok"] for item in checks), "checks": checks, "ai": ai_view}
@@ -507,39 +564,39 @@ def create_app(
     ) -> dict:
         has_file = file is not None and bool(file.filename)
         if has_file == bool(source_url.strip()):
-            raise HTTPException(
-                400, "fournis soit un fichier, soit un lien vidéo (pas les deux)"
-            )
+            raise HTTPException(400, i18n.tr("api.import_single"))
         if source_url and not settings.allow_url_import:
-            raise HTTPException(400, "l'import par lien est désactivé")
+            raise HTTPException(400, i18n.tr("api.url_import_disabled"))
         if free_disk_gb(settings.data_dir) < 1.2:
-            raise HTTPException(
-                400,
-                "moins de 1,2 Go libres : libère de l'espace avant d'importer une vidéo",
-            )
+            raise HTTPException(400, i18n.tr("api.disk_low"))
 
         clean_language = (language or settings.language or "").strip()[:8] or "fr"
         if has_file:
             assert file is not None
             suffix = Path(file.filename or "").suffix.lower()
             if suffix not in VIDEO_SUFFIXES:
-                raise HTTPException(400, f"format vidéo non pris en charge : {suffix or '?'}")
-            fallback_title = Path(file.filename or "Vidéo").stem.replace("_", " ").strip()
+                raise HTTPException(
+                    400,
+                    i18n.tr("api.unsupported_format", suffix=suffix or "?"),
+                )
+            fallback_title = Path(file.filename or i18n.tr("api.default_video_title")).stem.replace(
+                "_", " "
+            ).strip()
         else:
             parsed = urlparse(source_url.strip())
             if parsed.scheme not in ("http", "https") or not parsed.netloc:
-                raise HTTPException(400, "lien vidéo invalide (http/https attendu)")
+                raise HTTPException(400, i18n.tr("api.invalid_url"))
             fallback_title = _safe_url_name(source_url)
 
         project = repo.create_project(
             conn,
-            title=(title.strip() or fallback_title or "Vidéo importée")[:120],
+            title=(title.strip() or fallback_title or i18n.tr("api.default_project_title"))[:120],
             source_kind="file" if has_file else "url",
             source_url=source_url.strip(),
             language=clean_language,
         )
         if project is None:  # pragma: no cover - sqlite improbable
-            raise HTTPException(500, "création du projet impossible")
+            raise HTTPException(500, i18n.tr("api.project_create_failed"))
 
         if has_file:
             assert file is not None
@@ -554,7 +611,7 @@ def create_app(
                         written += len(chunk)
                 await file.close()
                 if written == 0:
-                    raise HTTPException(400, "fichier vide")
+                    raise HTTPException(400, i18n.tr("api.empty_file"))
                 repo.update_project(conn, project["id"], source_path=str(destination))
             except Exception:
                 repo.delete_project(conn, project["id"])
@@ -592,9 +649,12 @@ def create_app(
     def relaunch_analysis(project_id: str, conn=Depends(get_conn)) -> dict:
         project = require_project(conn, project_id)
         if jobs.active_job(conn, project_id):
-            raise HTTPException(409, "une analyse est déjà en cours")
+            raise HTTPException(409, i18n.tr("api.analysis_in_progress"))
         repo.set_progress(
-            conn, project_id, status="queued", stage="En attente", progress=0.0, error=""
+            conn, project_id, status="queued",
+            stage=i18n.tr("api.pending_analysis"),
+            progress=0.0,
+            error="",
         )
         job = jobs.enqueue(conn, kind="analyze", project_id=project_id)
         return {"project": project_out(repo.get_project(conn, project_id) or project), "job": job}
@@ -634,7 +694,7 @@ def create_app(
         project = require_project(conn, project_id)
         path = Path(project.get("source_path") or "")
         if not path.is_file():
-            raise HTTPException(404, "vidéo source absente")
+            raise HTTPException(404, i18n.tr("api.source_missing"))
         return _range_response(path, request)
 
     @app.get("/api/projects/{project_id}/poster")
@@ -644,7 +704,7 @@ def create_app(
         if not path.is_file():
             video = Path(project.get("source_path") or "")
             if not video.is_file():
-                raise HTTPException(404, "aucune image disponible")
+                raise HTTPException(404, i18n.tr("api.no_image"))
             path = grab_poster(video, settings.cache_dir / f"project-{project_id}.jpg", at=1.0)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
 
@@ -653,7 +713,7 @@ def create_app(
     def patch_moment(moment_id: str, body: MomentPatch, conn=Depends(get_conn)) -> dict:
         moment = repo.get_moment(conn, moment_id)
         if moment is None:
-            raise HTTPException(404, "passage introuvable")
+            raise HTTPException(404, i18n.tr("api.moment_not_found"))
         fields = body.model_dump(exclude_unset=True, exclude_none=True)
         if "start_time" in fields or "end_time" in fields:
             project = require_project(conn, moment["project_id"])
@@ -661,12 +721,13 @@ def create_app(
             start = float(fields.get("start_time", moment["start_time"]))
             end = float(fields.get("end_time", moment["end_time"]))
             if duration and (start < 0 or end > duration + 0.5):
-                raise HTTPException(400, "timecodes hors de la vidéo")
+                raise HTTPException(400, i18n.tr("api.timecodes_out_of_range"))
             if end - start < 1.0:
-                raise HTTPException(400, "le passage doit durer au moins 1 seconde")
+                raise HTTPException(400, i18n.tr("api.moment_too_short"))
             if end - start > settings.clip_hard_max_s:
                 raise HTTPException(
-                    400, f"passage trop long (maximum {settings.clip_max_s:.0f} s)"
+                    400,
+                    i18n.tr("api.moment_too_long", max=f"{settings.clip_max_s:.0f}"),
                 )
         repo.update_moment(conn, moment_id, **fields)
         return moment_out(repo.get_moment(conn, moment_id) or moment)
@@ -675,13 +736,13 @@ def create_app(
     def moment_poster(moment_id: str, conn=Depends(get_conn)) -> Any:
         moment = repo.get_moment(conn, moment_id)
         if moment is None:
-            raise HTTPException(404, "passage introuvable")
+            raise HTTPException(404, i18n.tr("api.moment_not_found"))
         project = require_project(conn, moment["project_id"])
         path = settings.posters_cache_dir / f"{moment_id}.jpg"
         if not path.is_file():
             video = Path(project.get("source_path") or "")
             if not video.is_file():
-                raise HTTPException(404, "vidéo source absente")
+                raise HTTPException(404, i18n.tr("api.source_missing"))
             grab_poster(video, path, at=float(moment["start_time"]) + 0.2)
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
@@ -693,7 +754,7 @@ def create_app(
         project = require_project(conn, project_id)
         moment = repo.get_moment(conn, body.moment_id)
         if moment is None or moment["project_id"] != project_id:
-            raise HTTPException(404, "passage introuvable dans ce projet")
+            raise HTTPException(404, i18n.tr("api.moment_not_in_project"))
         style: dict[str, Any] = {
             "subtitle_preset": settings.subtitle_preset,
             "progress_bar": True,
@@ -743,6 +804,56 @@ def create_app(
             "job": job,
         }
 
+    @app.get("/api/clips/{clip_id}/subtitles")
+    def get_clip_subtitles(clip_id: str, conn=Depends(get_conn)) -> dict:
+        clip = require_clip(conn, clip_id)
+        return clip_subtitle_state(conn, clip)
+
+    @app.put("/api/clips/{clip_id}/subtitles")
+    def save_clip_subtitles(
+        clip_id: str, body: SubtitlesPatch, conn=Depends(get_conn)
+    ) -> dict:
+        clip = require_clip(conn, clip_id)
+        if clip["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.subtitles_rendering"))
+
+        start = float(clip["start_time"])
+        duration = float(clip["end_time"]) - start
+        edits: list[dict] = []
+        for edit in sorted(body.edits, key=lambda item: item.start):
+            if edit.end > duration + 0.01:
+                raise HTTPException(400, i18n.tr("api.subtitle_outside_clip"))
+            edits.append(
+                {
+                    "start_time": start + edit.start,
+                    "end_time": start + edit.end,
+                    "text": edit.text,
+                }
+            )
+
+        existing = [
+            (float(item["start_time"]), float(item["end_time"]), item["text"])
+            for item in repo.list_subtitle_edits(conn, clip_id)
+        ]
+        updated = [(item["start_time"], item["end_time"], item["text"]) for item in edits]
+        if existing != updated:
+            jobs.cancel_for_clip(conn, clip_id, kind="render")
+            repo.replace_subtitle_edits(conn, clip_id, edits)
+            repo.update_clip(conn, clip_id, status="draft", error="")
+
+        return clip_subtitle_state(conn, repo.get_clip(conn, clip_id) or clip)
+
+    @app.delete("/api/clips/{clip_id}/subtitles")
+    def reset_clip_subtitles(clip_id: str, conn=Depends(get_conn)) -> dict:
+        clip = require_clip(conn, clip_id)
+        if clip["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.subtitles_rendering"))
+        if repo.list_subtitle_edits(conn, clip_id):
+            jobs.cancel_for_clip(conn, clip_id, kind="render")
+            repo.delete_subtitle_edits(conn, clip_id)
+            repo.update_clip(conn, clip_id, status="draft", error="")
+        return clip_subtitle_state(conn, repo.get_clip(conn, clip_id) or clip)
+
     @app.patch("/api/clips/{clip_id}")
     def patch_clip(clip_id: str, body: ClipPatch, conn=Depends(get_conn)) -> dict:
         clip = require_clip(conn, clip_id)
@@ -752,15 +863,17 @@ def create_app(
         start = float(fields.get("start_time", clip["start_time"]))
         end = float(fields.get("end_time", clip["end_time"]))
         if end <= start:
-            raise HTTPException(400, "la fin doit suivre le début")
+            raise HTTPException(400, i18n.tr("api.end_before_start"))
         if end - start < 1.0:
-            raise HTTPException(400, "le clip doit durer au moins 1 seconde")
+            raise HTTPException(400, i18n.tr("api.clip_too_short"))
         if end - start > settings.clip_hard_max_s:
-            raise HTTPException(400, f"clip trop long (maximum {settings.clip_max_s:.0f} s)")
+            raise HTTPException(
+                400, i18n.tr("api.clip_too_long", max=f"{settings.clip_max_s:.0f}")
+            )
         project = require_project(conn, clip["project_id"])
         duration = float(project.get("duration") or 0)
         if duration and end > duration + 0.5:
-            raise HTTPException(400, "la fin dépasse la vidéo")
+            raise HTTPException(400, i18n.tr("api.end_after_video"))
         repo.update_clip(conn, clip_id, **fields)
         if clip["status"] != "rendering":
             repo.update_clip(conn, clip_id, status="draft", error="")
@@ -770,7 +883,7 @@ def create_app(
     def render_clip(clip_id: str, conn=Depends(get_conn)) -> dict:
         clip = require_clip(conn, clip_id)
         if clip["status"] == "rendering":
-            raise HTTPException(409, "ce clip est déjà en cours de rendu")
+            raise HTTPException(409, i18n.tr("api.render_running"))
         jobs.cancel_for_clip(conn, clip_id, kind="render")
         repo.update_clip(conn, clip_id, status="queued", error="")
         job = jobs.enqueue(
@@ -796,7 +909,7 @@ def create_app(
         clip = require_clip(conn, clip_id)
         path = Path(clip.get("output_path") or "")
         if clip["status"] != "ready" or not path.is_file():
-            raise HTTPException(404, "clip pas encore rendu")
+            raise HTTPException(404, i18n.tr("api.clip_not_rendered"))
         return _range_response(path, request)
 
     @app.get("/api/clips/{clip_id}/poster")
@@ -804,7 +917,7 @@ def create_app(
         clip = require_clip(conn, clip_id)
         path = Path(clip.get("poster_path") or "")
         if not path.is_file():
-            raise HTTPException(404, "aucune vignette")
+            raise HTTPException(404, i18n.tr("api.no_thumbnail"))
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
     # ------------------------------------------------------------- publications
@@ -843,7 +956,7 @@ def create_app(
         """
         clip = require_clip(conn, body.clip_id)
         if clip["status"] != "ready" or not Path(clip.get("output_path") or "").is_file():
-            raise HTTPException(409, "rendez le clip avant de le publier")
+            raise HTTPException(409, i18n.tr("api.render_first"))
         if body.platform == "tiktok":
             account = publications.describe_tiktok(settings, conn)
             label = "TikTok"
@@ -851,17 +964,11 @@ def create_app(
             account = publications.describe(settings, conn)
             label = "YouTube"
         if not account["configured"]:
-            raise HTTPException(
-                400, f"identifiants OAuth {label} absents — Réglages → Publication"
-            )
+            raise HTTPException(400, i18n.tr("api.oauth_missing", platform=label))
         if not account["connected"]:
-            raise HTTPException(
-                400, f"compte {label} non connecté — Réglages → Publication"
-            )
+            raise HTTPException(400, i18n.tr("api.account_not_connected", platform=label))
         if repo.has_active_publication(conn, clip["id"], body.platform):
-            raise HTTPException(
-                409, f"une publication {label} est déjà en attente pour ce clip"
-            )
+            raise HTTPException(409, i18n.tr("api.publication_pending", platform=label))
 
         publish_at = to_utc_iso(body.publish_at) if body.publish_at else ""
         if body.platform == "tiktok":
@@ -922,12 +1029,12 @@ def create_app(
     def retry_publication(publication_id: str, conn=Depends(get_conn)) -> dict:
         publication = repo.get_publication(conn, publication_id)
         if publication is None:
-            raise HTTPException(404, "publication introuvable")
+            raise HTTPException(404, i18n.tr("api.publication_not_found"))
         if publication["status"] != "failed":
-            raise HTTPException(409, "seule une publication en échec peut être relancée")
+            raise HTTPException(409, i18n.tr("api.retry_failed_only"))
         clip = require_clip(conn, publication["clip_id"])
         if clip["status"] != "ready":
-            raise HTTPException(409, "le clip n'est plus rendu — relancez son rendu")
+            raise HTTPException(409, i18n.tr("api.clip_not_rendered_retry"))
         repo.update_publication(
             conn,
             publication_id,
@@ -954,25 +1061,18 @@ def create_app(
     def cancel_publication(publication_id: str, conn=Depends(get_conn)) -> dict:
         publication = repo.get_publication(conn, publication_id)
         if publication is None:
-            raise HTTPException(404, "publication introuvable")
+            raise HTTPException(404, i18n.tr("api.publication_not_found"))
         status = publication["status"]
         platform = publication.get("platform") or "youtube"
         if status in ("uploading", "processing"):
-            raise HTTPException(409, "envoi en cours — laissez-le terminer")
+            raise HTTPException(409, i18n.tr("api.upload_in_progress"))
         if status == "published":
             where = "TikTok" if platform == "tiktok" else "YouTube Studio"
-            raise HTTPException(
-                409, f"la vidéo est déjà sur {where} — supprimez-la sur la plateforme"
-            )
+            raise HTTPException(409, i18n.tr("api.already_on_platform", where=where))
         if status == "uploaded":
-            raise HTTPException(
-                409, "le brouillon est déjà dans la boîte de réception TikTok"
-            )
+            raise HTTPException(409, i18n.tr("api.draft_in_inbox"))
         if status == "scheduled" and platform == "youtube":
-            raise HTTPException(
-                409,
-                "la vidéo est déjà sur YouTube — supprimez-la dans YouTube Studio",
-            )
+            raise HTTPException(409, i18n.tr("api.youtube_already_published"))
         # Une publication TikTok `scheduled` n'est pas encore partie : annulable.
         if status != "cancelled":
             jobs.cancel_publication_jobs(conn, publication_id)
@@ -985,12 +1085,12 @@ def create_app(
         }
 
     # ------------------------------------------------------------ build React
-    dist = _root() / "web" / "dist"
+    dist = _dist_dir()
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str) -> Any:
         if full_path.startswith("api/"):
-            raise HTTPException(404, "endpoint inconnu")
+            raise HTTPException(404, i18n.tr("api.unknown_endpoint"))
         candidate = dist / full_path
         if full_path and candidate.is_file():
             return FileResponse(candidate)
@@ -999,7 +1099,7 @@ def create_app(
             return FileResponse(index)
         return JSONResponse(
             {
-                "detail": "interface non compilée",
+                "detail": i18n.tr("api.ui_not_built"),
                 "hint": "cd web && npm install && npm run build — ou `npm run dev` sur :5173",
             }
         )

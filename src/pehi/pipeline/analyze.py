@@ -17,6 +17,7 @@ from ..ai import AiClient
 from ..ai import mock as mock_engine
 from ..config import SCORE_WEIGHTS, AiConfig, Settings
 from ..errors import AiError
+from ..i18n import tr
 from ..models import Criteria, MomentCandidate, ResolvedMoment, Segment
 from ..util import fmt_timecode
 from . import prompts
@@ -344,14 +345,14 @@ def analyze(
     resolved: list[ResolvedMoment] = []
 
     if config.provider == "mock":
-        stage("Analyse hors-ligne")
+        stage(tr("progress.offline_analysis"))
         for position, candidate in enumerate(
             mock_engine.propose(segments, max_moments=settings.max_moments * 2)
         ):
             moment = resolve_candidate(candidate, segments, settings)
             if moment is not None:
                 resolved.append(moment)
-            progress((position + 1) / max(1, settings.max_moments * 2), "Analyse hors-ligne")
+            progress((position + 1) / max(1, settings.max_moments * 2), tr("progress.offline_analysis"))
     else:
         client = AiClient(settings, config)
         windows = build_windows(
@@ -359,7 +360,14 @@ def analyze(
             char_budget=settings.window_chars,
             overlap_s=settings.window_overlap_s,
         )
-        stage(f"Analyse en {len(windows)} bloc(s)")
+        stage(
+            tr(
+                "progress.analysis_windows_one"
+                if len(windows) == 1
+                else "progress.analysis_windows_many",
+                n=len(windows),
+            )
+        )
         log.info(
             "analyse IA : %s fenêtres, modèle %s (%s)",
             len(windows),
@@ -407,7 +415,7 @@ def analyze(
                         window.index,
                         unresolved,
                     )
-                progress(done / len(windows), f"Analyse — bloc {done}/{len(windows)}")
+                progress(done / len(windows), tr("progress.analysis_block", done=done, total=len(windows)))
 
         if not resolved and errors:
             raise errors[0]
@@ -416,12 +424,12 @@ def analyze(
 
         resolved = dedupe(resolved, hard_max_s=settings.clip_hard_max_s)
         if len(resolved) > settings.max_moments:
-            stage("Classement global")
+            stage(tr("progress.global_ranking"))
             try:
                 resolved = _global_pass(client, settings, resolved)
             except AiError as exc:
                 log.warning("passe globale ignorée (%s), classement local conservé", exc)
-            progress(1.0, "Classement global terminé")
+            progress(1.0, tr("progress.global_done"))
 
         resolved = dedupe(resolved, hard_max_s=settings.clip_hard_max_s)
         resolved.sort(key=lambda item: item.score, reverse=True)
@@ -429,12 +437,12 @@ def analyze(
             resolved = resolved[: settings.max_moments]
 
         if settings.ai_completeness_pass and resolved:
-            stage("Vérification des débuts et fins")
+            stage(tr("progress.completeness"))
             try:
                 resolved = _completeness_pass(client, settings, resolved, segments)
             except AiError as exc:
                 log.warning("passe de complétude ignorée (%s)", exc)
-            progress(1.0, "Vérification des débuts et fins terminée")
+            progress(1.0, tr("progress.completeness_done"))
 
     resolved = dedupe(resolved, hard_max_s=settings.clip_hard_max_s)
     resolved.sort(key=lambda item: item.score, reverse=True)

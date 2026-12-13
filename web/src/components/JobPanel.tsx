@@ -1,19 +1,21 @@
 import { Clock3, Feather, ScanFace, Subtitles, Wand2 } from "lucide-react";
 
+import { useI18n } from "../i18n";
 import type { Job, Project } from "../lib/api";
 import { cn } from "../lib/cn";
 import { Progress } from "./ui/progress";
 
 const STEPS = [
-  { label: "Import", detail: "Audio extrait, métadonnées vérifiées", to: 0.06 },
-  { label: "Transcription", detail: "Whisper, mot par mot", to: 0.7 },
-  { label: "Compréhension", detail: "Passages repérés par blocs", to: 0.97 },
-  { label: "Sélection", detail: "Coupes ancrées sur les phrases", to: 1 },
+  { id: "step1", to: 0.06 },
+  { id: "step2", to: 0.7 },
+  { id: "step3", to: 0.97 },
+  { id: "step4", to: 1 },
 ];
 
 export function JobPanel({ project, job }: { project: Project; job: Job | null }) {
+  const { t } = useI18n();
   const progress = Math.max(0, Math.min(1, job?.progress ?? project.progress));
-  const message = job?.message || job?.stage || project.stage || "Préparation";
+  const message = job?.message || job?.stage || project.stage || t("job.fallback");
   const active = STEPS.findIndex((step) => progress < step.to);
   const current = active === -1 ? STEPS.length - 1 : active;
 
@@ -23,7 +25,7 @@ export function JobPanel({ project, job }: { project: Project; job: Job | null }
       <div className="relative">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="eyebrow">Traitement en cours</p>
+            <p className="eyebrow">{t("job.eyebrow")}</p>
             <h2 className="mt-2 max-w-xl font-display text-3xl leading-tight sm:text-4xl">
               {message}
             </h2>
@@ -42,8 +44,9 @@ export function JobPanel({ project, job }: { project: Project; job: Job | null }
           {STEPS.map((step, index) => {
             const done = progress >= step.to - 0.001;
             const isCurrent = index === current && !done;
+            const label = t(`job.${step.id}.label`);
             return (
-              <li key={step.label} className="flex gap-3">
+              <li key={step.id} className="flex gap-3">
                 <span
                   className={cn(
                     "mono-num mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full border text-[11px]",
@@ -63,9 +66,11 @@ export function JobPanel({ project, job }: { project: Project; job: Job | null }
                       done ? "text-text" : isCurrent ? "text-amber" : "text-dim",
                     )}
                   >
-                    {step.label}
+                    {label}
                   </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-dim">{step.detail}</p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-dim">
+                    {t(`job.${step.id}.detail`)}
+                  </p>
                 </div>
               </li>
             );
@@ -75,22 +80,22 @@ export function JobPanel({ project, job }: { project: Project; job: Job | null }
         <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-line-soft pt-5 text-[11px] text-dim">
           <span className="inline-flex items-center gap-1.5">
             <Clock3 size={13} className="text-muted" />
-            Whisper tourne en local : compte 20 à 40 min pour 4 h de vidéo.
+            {t("job.whisper")}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <Feather size={13} className="text-muted" />
-            Tu peux fermer cet onglet, le traitement continue.
+            {t("job.closeTab")}
           </span>
         </div>
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-[11px] text-dim">
           <span className="inline-flex items-center gap-1.5">
-            <Subtitles size={13} /> Transcription horodatée
+            <Subtitles size={13} /> {t("job.chipTranscript")}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <Wand2 size={13} /> Score pondéré sur 6 critères
+            <Wand2 size={13} /> {t("job.chipScore")}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <ScanFace size={13} /> Recadrage 9:16 au montage
+            <ScanFace size={13} /> {t("job.chipReframe")}
           </span>
         </div>
       </div>

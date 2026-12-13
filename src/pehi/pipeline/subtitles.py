@@ -17,6 +17,8 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
+from ..i18n import tr
+
 ANIMATIONS = ("none", "pop", "bounce", "zoom", "shake", "karaoke")
 HIGHLIGHTS = ("color", "halo", "underline", "none")
 POSITIONS = ("bottom", "middle", "top")
@@ -346,11 +348,17 @@ def preset_catalog() -> list[dict[str, Any]]:
     for name in order:
         style = resolve_style(name)
         meta = PRESET_META.get(name, {})
+        label_key = f"preset.{name}.label"
+        description_key = f"preset.{name}.description"
+        label = tr(label_key)
+        description = tr(description_key)
         catalog.append(
             {
                 "id": name,
-                "label": meta.get("label", name.title()),
-                "description": meta.get("description", ""),
+                "label": meta.get("label", name.title()) if label == label_key else label,
+                "description": meta.get("description", "")
+                if description == description_key
+                else description,
                 "animation": style["animation"],
                 "highlight": style["highlight"],
                 "position": style["position"],
@@ -826,6 +834,57 @@ def words_for_range(segments: list, start: float, end: float) -> list[dict]:
 
 def load_tokens(text: str) -> list[str]:
     return [token for token in re.split(r"\s+", text.strip()) if token]
+
+
+def _edit_bounds(edit: dict) -> tuple[float, float]:
+    start = edit.get("start_time", edit.get("start", 0.0))
+    end = edit.get("end_time", edit.get("end", 0.0))
+    return float(start), float(end)
+
+
+def apply_edits(
+    words: list[dict],
+    edits: list[dict] | None,
+    *,
+    clip_start: float,
+    duration: float,
+) -> list[dict]:
+    """Applique les corrections manuelles avant le découpage en lignes.
+
+    Une correction porte sur des timecodes absolus de la source : les mots dont
+    le milieu tombe dans l'intervalle sont retirés, puis le texte corrigé est
+    réparti uniformément sur cette durée. Le découpage en lignes reste ensuite
+    celui du style courant (nombre de mots par ligne, ponctuation), donc une
+    correction ne fige pas la mise en page.
+    """
+    if not edits:
+        return words
+    result = list(words)
+    for edit in sorted(edits, key=lambda item: _edit_bounds(item)[0]):
+        abs_start, abs_end = _edit_bounds(edit)
+        start = max(0.0, abs_start - clip_start)
+        end = min(duration, abs_end - clip_start)
+        tokens = load_tokens(str(edit.get("text") or ""))
+        result = [
+            word
+            for word in result
+            if not (start <= (float(word["start"]) + float(word["end"])) / 2 < end)
+        ]
+        if not tokens or end <= start:
+            continue
+        step = (end - start) / len(tokens)
+        for index, token in enumerate(tokens):
+            word_start = start + index * step
+            word_end = min(end, start + (index + 0.92) * step)
+            result.append(
+                {
+                    "w": token,
+                    "start": round(word_start, 4),
+                    "end": round(max(word_start + 0.01, word_end), 4),
+                }
+            )
+    result.sort(key=lambda word: (float(word["start"]), float(word["end"])))
+    return result
 
 
 def normalize_for_title(text: str) -> str:

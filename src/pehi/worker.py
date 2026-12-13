@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import ai_config as ai_config_mod
-from . import jobs, publications, repo
+from . import i18n, jobs, publications, repo
 from .config import Settings
 from .db import connect
 from .errors import PehiError
@@ -60,7 +60,12 @@ class Worker:
         project_id = job["project_id"]
         project = repo.get_project(self.conn, project_id)
         if project is None:
-            jobs.finish(self.conn, job["id"], status="failed", error="projet supprimé")
+            jobs.finish(
+                self.conn,
+                job["id"],
+                status="failed",
+                error=i18n.tr("worker.project_deleted"),
+            )
             return
 
         def ingest_progress(ratio: float, message: str) -> None:
@@ -85,7 +90,10 @@ class Worker:
             self._job_progress(job["id"], mapped, message)
 
         repo.set_progress(
-            self.conn, project_id, status="processing", stage="Import", progress=0.0, error=""
+            self.conn, project_id, status="processing",
+            stage=i18n.tr("worker.import"),
+            progress=0.0,
+            error="",
         )
         started = time.monotonic()
         meta = ingest_mod.ingest(self.settings, project, on_progress=ingest_progress)
@@ -127,7 +135,12 @@ class Worker:
             self.conn,
             project_id,
             status="ready",
-            stage=f"{len(moments)} passage(s) détecté(s)",
+            stage=i18n.tr(
+                "worker.moments_found_one"
+                if len(moments) == 1
+                else "worker.moments_found_many",
+                n=len(moments),
+            ),
             progress=1.0,
             error="",
         )
@@ -145,11 +158,21 @@ class Worker:
     def run_render(self, job: dict) -> None:
         clip = repo.get_clip(self.conn, job["clip_id"])
         if clip is None:
-            jobs.finish(self.conn, job["id"], status="failed", error="clip supprimé")
+            jobs.finish(
+                self.conn,
+                job["id"],
+                status="failed",
+                error=i18n.tr("worker.clip_deleted"),
+            )
             return
         project = repo.get_project(self.conn, clip["project_id"])
         if project is None:
-            jobs.finish(self.conn, job["id"], status="failed", error="projet supprimé")
+            jobs.finish(
+                self.conn,
+                job["id"],
+                status="failed",
+                error=i18n.tr("worker.project_deleted"),
+            )
             return
 
         rows = repo.get_segments(self.conn, project["id"])
@@ -166,7 +189,9 @@ class Worker:
         ]
 
         repo.update_clip(self.conn, clip["id"], status="rendering", error="")
-        self._job_progress(job["id"], 0.0, "Rendu", "Préparation")
+        self._job_progress(
+            job["id"], 0.0, i18n.tr("worker.render"), i18n.tr("worker.preparing")
+        )
 
         def progress(ratio: float, message: str) -> None:
             self._job_progress(job["id"], ratio, message)
@@ -177,6 +202,7 @@ class Worker:
                 project=project,
                 clip=clip,
                 segments=segments,
+                subtitle_edits=repo.list_subtitle_edits(self.conn, clip["id"]),
                 on_progress=progress,
             )
         except Exception:
@@ -214,20 +240,27 @@ class Worker:
     # ------------------------------------------------------------------ boucle
     def process(self, job: dict) -> None:
         log.info("travail %s (%s) pour %s", job["id"], job["kind"], job["project_id"])
-        try:
-            if job["kind"] == "analyze":
-                self.run_analyze(job)
-            elif job["kind"] == "render":
-                self.run_render(job)
-            elif job["kind"] == "publish":
-                self.run_publish(job)
-            else:
-                jobs.finish(self.conn, job["id"], status="failed", error="type inconnu")
-        except PehiError as exc:
-            self._fail(job, str(exc))
-        except Exception as exc:  # ne jamais tuer le worker pour un clip
-            log.exception("travail %s : erreur inattendue", job["id"])
-            self._fail(job, f"erreur interne : {exc}")
+        # La langue choisie dans l'interface pilote les messages persistés.
+        with i18n.locale_scope(i18n.get_ui_language(self.conn)):
+            try:
+                if job["kind"] == "analyze":
+                    self.run_analyze(job)
+                elif job["kind"] == "render":
+                    self.run_render(job)
+                elif job["kind"] == "publish":
+                    self.run_publish(job)
+                else:
+                    jobs.finish(
+                        self.conn,
+                        job["id"],
+                        status="failed",
+                        error=i18n.tr("worker.unknown_type"),
+                    )
+            except PehiError as exc:
+                self._fail(job, str(exc))
+            except Exception as exc:  # ne jamais tuer le worker pour un clip
+                log.exception("travail %s : erreur inattendue", job["id"])
+                self._fail(job, i18n.tr("worker.internal", error=exc))
 
     def _fail(self, job: dict, message: str) -> None:
         log.error("travail %s échoué : %s", job["id"], message)
@@ -240,16 +273,17 @@ class Worker:
                 self.conn,
                 job["project_id"],
                 status="failed",
-                stage="Échec",
+                stage=i18n.tr("worker.failed"),
                 error=message[:800],
             )
         if job["kind"] == "render" and job.get("clip_id"):
             repo.update_clip(self.conn, job["clip_id"], status="failed", error=message[:800])
 
     def run_once(self) -> bool:
-        publications.mark_published(self.conn)
-        publications.enqueue_due_tiktok(self.conn)
-        publications.poll_tiktok(self.settings, self.conn)
+        with i18n.locale_scope(i18n.get_ui_language(self.conn)):
+            publications.mark_published(self.conn)
+            publications.enqueue_due_tiktok(self.conn)
+            publications.poll_tiktok(self.settings, self.conn)
         job = jobs.claim(self.conn)
         if job is None:
             return False
@@ -293,7 +327,7 @@ def process_until_done(
                 return job
             if not worker.run_once():
                 time.sleep(0.2)
-        raise TimeoutError("le pipeline n'a pas terminé dans le délai imparti")
+        raise TimeoutError(i18n.tr("worker.timeout"))
     finally:
         worker.close()
 
@@ -304,7 +338,7 @@ def run_job_now(settings: Settings, job_id: str) -> dict:
     try:
         job = jobs.claim_by_id(worker.conn, job_id)
         if job is None:
-            raise PehiError("travail introuvable ou déjà pris")
+            raise PehiError(i18n.tr("worker.job_not_found"))
         worker.process(job)
         return jobs.get_job(worker.conn, job_id) or job
     finally:

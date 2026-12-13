@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .errors import ConfigError
+from .i18n import tr
 
 # Contrats des fournisseurs d'IA. Tous parlent le protocole OpenAI
 # (`/chat/completions`) ; seuls l'URL, la clé et l'en-tête de session changent.
@@ -99,6 +100,8 @@ class Settings(BaseSettings):
 
     data_dir: Path = Path("data")
     db_path: Path = Path("data/pehi.sqlite")
+    # Langue de la CLI et langue de repli de l'API (en/fr).
+    pehi_lang: str = ""
 
     # Analyse
     ai_provider: str = "opencode-go"
@@ -208,8 +211,11 @@ class Settings(BaseSettings):
         meta = AI_PROVIDERS.get(self.ai_provider)
         if meta is None:
             raise ConfigError(
-                f"fournisseur IA inconnu : {self.ai_provider!r} "
-                f"(attendu : {', '.join(AI_PROVIDERS)})"
+                tr(
+                    "config.unknown_provider",
+                    provider=repr(self.ai_provider),
+                    expected=", ".join(AI_PROVIDERS),
+                )
             )
         if self.ai_provider == "mock":
             return AiConfig("mock", "", "mock", "", False, None)
@@ -219,13 +225,17 @@ class Settings(BaseSettings):
         key = self.ai_api_key.strip() or str(getattr(self, key_field, "") or "")
         if not base_url:
             raise ConfigError(
-                f"URL de base absente pour {self.ai_provider} (AI_BASE_URL)"
+                tr("config.base_url_missing", provider=self.ai_provider)
             )
         if not model:
-            raise ConfigError(f"modèle absent pour {self.ai_provider} (AI_MODEL)")
+            raise ConfigError(tr("config.model_missing", provider=self.ai_provider))
         if bool(meta.get("key_required")) and not key:
             raise ConfigError(
-                f"clé absente : {key_field.upper()} est requis pour {self.ai_provider}"
+                tr(
+                    "config.key_missing",
+                    fields=key_field.upper(),
+                    provider=self.ai_provider,
+                )
             )
         return AiConfig(
             provider=self.ai_provider,

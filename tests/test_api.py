@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from pehi import repo
 from pehi.api import create_app
+from pehi.db import connect
 from pehi.models import Criteria, MomentCandidate
 from pehi.pipeline.select import resolve_candidate
 
@@ -148,6 +149,67 @@ def test_transcription_passages_et_clip(client, project, settings, segments) -> 
     assert client.get(f"/api/clips/{clip['id']}").status_code == 404
 
 
+def test_sous_titres_editables(client, project, settings, segments) -> None:
+    project_id = project["project"]["id"]
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        repo.insert_segments(conn, project_id, segments)
+        clip = repo.create_clip(
+            conn,
+            project_id=project_id,
+            moment_id="",
+            title="Correction",
+            start_time=0.0,
+            end_time=10.0,
+        )
+    finally:
+        conn.close()
+
+    url = f"/api/clips/{clip['id']}/subtitles"
+    state = client.get(url)
+    assert state.status_code == 200, state.text
+    lines = state.json()["lines"]
+    assert lines
+    first = lines[0]
+
+    corrected = "Tous les gens"
+    saved = client.put(
+        url,
+        json={"edits": [{"start": 0.0, "end": first["end"], "text": corrected}]},
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["edited"] is True
+    assert body["lines"][0]["text"] == corrected
+    assert body["lines"][0]["source_text"] == first["text"]
+    assert body["lines"][0]["edited"] is True
+
+    fetched = client.get(url).json()
+    assert fetched["edits"][0]["text"] == corrected
+
+    outside = client.put(
+        url,
+        json={"edits": [{"start": 9.0, "end": 20.0, "text": "trop loin"}]},
+    )
+    assert outside.status_code == 400
+
+    overlap = client.put(
+        url,
+        json={
+            "edits": [
+                {"start": 0.0, "end": 2.0, "text": "a"},
+                {"start": 1.0, "end": 3.0, "text": "b"},
+            ]
+        },
+    )
+    assert overlap.status_code == 422
+
+    reset = client.delete(url)
+    assert reset.status_code == 200
+    assert reset.json()["edited"] is False
+    assert reset.json()["lines"][0]["text"] == first["text"]
+
+
 def test_clip_refuse_des_bornes_invalides(client, project, settings, segments) -> None:
     project_id = project["project"]["id"]
     conn = __import__("pehi.db", fromlist=["connect"]).connect(settings.db_path, check_same_thread=False)
@@ -225,7 +287,7 @@ def test_test_ia_et_modeles_en_mode_mock(client) -> None:
     probe = client.post("/api/settings/ai/test", json={})
     assert probe.status_code == 200
     assert probe.json()["ok"] is True
-    assert "hors-ligne" in probe.json()["detail"]
+    assert "offline" in probe.json()["detail"]
 
     models = client.post("/api/settings/ai/models", json={})
     assert models.status_code == 200

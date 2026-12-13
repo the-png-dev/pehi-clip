@@ -1,7 +1,12 @@
-"""CLI Pehi-Clip : importer, analyser, monter, servir."""
+"""CLI Pehi-Clip : importer, analyser, monter, servir.
+
+La langue suit ``PEHI_LANG`` (en/fr) ou ``--lang`` ; sans indication, la CLI
+reprend la langue enregistrée dans l'interface (table ``app_settings``).
+"""
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,26 +15,48 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from . import __version__, jobs, repo
+from . import __version__, i18n, jobs, repo
 from .config import Settings
 from .db import connect, init_db
 from .errors import PehiError
+from .i18n import tr
 from .util import fmt_timecode_ms, free_disk_gb, friendly_duration
+
+# Les aides Typer sont figées à l'import : PEHI_LANG (ou .env) les localise.
+_boot_lang = os.environ.get("PEHI_LANG") or ""
+if not _boot_lang:
+    try:
+        _boot_lang = Settings().pehi_lang
+    except Exception:
+        _boot_lang = ""
+i18n.set_locale(_boot_lang)
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
 
 
-@app.callback()
+@app.callback(help=tr("cli.root_help"))
 def root(
     ctx: typer.Context,
-    db: Path | None = typer.Option(None, "--db", help="Chemin de la base SQLite"),
+    db: Path | None = typer.Option(None, "--db", help=tr("cli.db_option")),
+    lang: str = typer.Option("", "--lang", help=tr("cli.lang_option")),
 ) -> None:
-    """Pehi-Clip — des vidéos longues aux clips courts."""
+    """Pehi-Clip — long videos into short clips."""
     settings = Settings()
     if db is not None:
         settings.db_path = db
     settings.ensure_dirs()
+    if lang:
+        i18n.set_locale(lang)
+    elif not (os.environ.get("PEHI_LANG") or settings.pehi_lang) and settings.db_path.is_file():
+        try:
+            conn = connect(settings.db_path, check_same_thread=False)
+            try:
+                i18n.set_locale(i18n.get_ui_language(conn))
+            finally:
+                conn.close()
+        except Exception:  # base absente ou schéma ancien : on garde le défaut
+            pass
     ctx.obj = SimpleNamespace(settings=settings)
 
 
@@ -37,22 +64,28 @@ def _settings(ctx: typer.Context) -> Settings:
     return ctx.obj.settings
 
 
-@app.command("init-db")
+def _status(value: str) -> str:
+    key = f"status.{value}"
+    label = tr(key)
+    return value if label == key else label
+
+
+@app.command("init-db", help=tr("cli.init_db_help"))
 def init_db_command(ctx: typer.Context) -> None:
-    """Crée la base et son schéma."""
+    """Create the database and its schema."""
     settings = _settings(ctx)
     init_db(settings.db_path)
-    console.print(f"Base prête : [bold]{settings.db_path}[/bold]")
+    console.print(tr("cli.db_ready", path=settings.db_path))
 
 
-@app.command()
+@app.command(help=tr("cli.serve_help"))
 def serve(
     ctx: typer.Context,
-    host: str = typer.Option("127.0.0.1", help="Interface d'écoute"),
-    port: int = typer.Option(8720, help="Port HTTP"),
-    worker: bool = typer.Option(True, "--worker/--no-worker", help="Traiter les travaux"),
+    host: str = typer.Option("127.0.0.1", help=tr("cli.host_option")),
+    port: int = typer.Option(8720, help=tr("cli.port_option")),
+    worker: bool = typer.Option(True, "--worker/--no-worker", help=tr("cli.worker_option")),
 ) -> None:
-    """Lance l'API, le worker et sert le build React s'il existe."""
+    """Start the API, the worker, and serve the React build if present."""
     import uvicorn
 
     from .api import create_app
@@ -60,30 +93,31 @@ def serve(
     settings = _settings(ctx)
     application = create_app(settings, start_worker=worker)
     console.print(
-        f"[bold]Pehi-Clip[/bold] {__version__} — {settings.ai_provider}/{settings.ai_model or 'défaut'}"
+        f"[bold]Pehi-Clip[/bold] {__version__} — "
+        f"{settings.ai_provider}/{settings.ai_model or tr('cli.default_value')}"
     )
-    console.print(f"Interface : [link]http://{host}:{port}[/link]")
+    console.print(f"Interface: [link]http://{host}:{port}[/link]")
     uvicorn.run(application, host=host, port=port, log_level="info")
 
 
-@app.command()
+@app.command(help=tr("cli.work_help"))
 def work(ctx: typer.Context) -> None:
-    """Traite les travaux en attente (worker séparé)."""
+    """Process pending jobs (separate worker)."""
     from .worker import Worker
 
     settings = _settings(ctx)
     Worker(settings).run_forever()
 
 
-@app.command()
+@app.command(help=tr("cli.analyze_help"))
 def analyze(
     ctx: typer.Context,
-    source: str = typer.Argument(..., help="Fichier vidéo ou lien http(s)"),
-    title: str = typer.Option("", help="Titre du projet"),
-    mock: bool = typer.Option(False, "--mock", help="Analyse hors-ligne (sans IA)"),
-    moments: int = typer.Option(0, "--moments", help="Nombre de passages à retenir"),
+    source: str = typer.Argument(..., help=tr("cli.source_option")),
+    title: str = typer.Option("", help=tr("cli.title_option")),
+    mock: bool = typer.Option(False, "--mock", help=tr("cli.mock_option")),
+    moments: int = typer.Option(0, "--moments", help=tr("cli.moments_option")),
 ) -> None:
-    """Importe, transcrit et analyse une vidéo, puis affiche les passages."""
+    """Import, transcribe, and analyze a video, then list the moments."""
     from .worker import process_until_done
 
     settings = _settings(ctx)
@@ -98,9 +132,9 @@ def analyze(
         default_title = candidate.stem
     elif source.startswith(("http://", "https://")):
         source_kind, source_path, source_url = "url", "", source
-        default_title = "Vidéo importée"
+        default_title = tr("cli.default_title")
     else:
-        raise typer.BadParameter("fichier introuvable ou lien invalide")
+        raise typer.BadParameter(tr("cli.bad_source"))
 
     conn = connect(settings.db_path, check_same_thread=False)
     try:
@@ -118,12 +152,18 @@ def analyze(
         conn.close()
 
     console.print(
-        f"Projet [bold]{project['id']}[/bold] — {settings.ai_provider}, "
-        f"Whisper « {settings.whisper_model} »"
+        tr(
+            "cli.project_started",
+            id=project["id"],
+            provider=settings.ai_provider,
+            model=settings.whisper_model,
+        )
     )
     result = process_until_done(settings, job_id=job["id"])
     if result["status"] != "done":
-        console.print(f"[red]Échec :[/red] {result.get('error') or 'inconnu'}")
+        console.print(
+            f"[red]{tr('cli.failed', error=result.get('error') or tr('cli.unknown'))}[/red]"
+        )
         raise typer.Exit(code=1)
 
     conn = connect(settings.db_path, check_same_thread=False)
@@ -133,24 +173,24 @@ def analyze(
         conn.close()
 
 
-@app.command("list")
+@app.command("list", help=tr("cli.list_help"))
 def list_projects(ctx: typer.Context) -> None:
-    """Liste les projets."""
+    """List the projects."""
     conn = connect(_settings(ctx).db_path, check_same_thread=False)
     try:
         projects = repo.list_projects(conn)
     finally:
         conn.close()
     if not projects:
-        console.print("[dim]Aucun projet. Lance `pehi analyze <video>`.[/dim]")
+        console.print(f"[dim]{tr('cli.no_projects')}[/dim]")
         return
-    table = Table(title="Projets")
-    table.add_column("Id")
-    table.add_column("Titre")
-    table.add_column("Durée", justify="right")
-    table.add_column("Passages", justify="right")
-    table.add_column("Clips", justify="right")
-    table.add_column("Statut")
+    table = Table(title=tr("cli.projects_title"))
+    table.add_column(tr("cli.col.id"))
+    table.add_column(tr("cli.col.title"))
+    table.add_column(tr("cli.col.duration"), justify="right")
+    table.add_column(tr("cli.col.moments"), justify="right")
+    table.add_column(tr("cli.col.clips"), justify="right")
+    table.add_column(tr("cli.col.status"))
     for project in projects:
         table.add_row(
             project["id"],
@@ -158,14 +198,14 @@ def list_projects(ctx: typer.Context) -> None:
             friendly_duration(project.get("duration") or 0),
             str(project.get("moments_count") or 0),
             f"{project.get('clips_ready') or 0}/{project.get('clips_count') or 0}",
-            project["status"],
+            _status(project["status"]),
         )
     console.print(table)
 
 
-@app.command()
+@app.command(help=tr("cli.show_help"))
 def show(ctx: typer.Context, project_id: str) -> None:
-    """Détail d'un projet : passages et clips."""
+    """Project detail: moments and clips."""
     conn = connect(_settings(ctx).db_path, check_same_thread=False)
     try:
         _print_project(conn, project_id)
@@ -173,28 +213,21 @@ def show(ctx: typer.Context, project_id: str) -> None:
         conn.close()
 
 
-@app.command()
+@app.command(help=tr("cli.render_help"))
 def render(
     ctx: typer.Context,
     project_id: str,
-    moment: list[str] = typer.Option(None, "--moment", "-m", help="Id de passage (répétable)"),
-    all_moments: bool = typer.Option(False, "--all", help="Tous les passages, même non retenus"),
-    aspect: str = typer.Option("9:16", help="9:16 | 1:1 | 16:9 | 4:5"),
-    reframe: str = typer.Option("auto", help="auto | center | blur"),
-    preset: str = typer.Option(
-        "",
-        help="impact | clean | punch | hormozi | karaoke | neon | bounce | cinema | vivid",
-    ),
-    animation: str = typer.Option(
-        "", help="none | pop | bounce | zoom | shake | karaoke (défaut du preset)"
-    ),
-    highlight: str = typer.Option(
-        "", help="color | halo | underline | none (défaut du preset)"
-    ),
-    position: str = typer.Option("", help="bottom | middle | top (défaut du preset)"),
-    accent: str = typer.Option("", help="teinte d'accent #RRGGBB (défaut du preset)"),
+    moment: list[str] = typer.Option(None, "--moment", "-m", help=tr("cli.moment_option")),
+    all_moments: bool = typer.Option(False, "--all", help=tr("cli.all_option")),
+    aspect: str = typer.Option("9:16", help=tr("cli.aspect_option")),
+    reframe: str = typer.Option("auto", help=tr("cli.reframe_option")),
+    preset: str = typer.Option("", help=tr("cli.preset_option")),
+    animation: str = typer.Option("", help=tr("cli.animation_option")),
+    highlight: str = typer.Option("", help=tr("cli.highlight_option")),
+    position: str = typer.Option("", help=tr("cli.position_option")),
+    accent: str = typer.Option("", help=tr("cli.accent_option")),
 ) -> None:
-    """Monte un ou plusieurs clips pour un projet."""
+    """Render one or more clips for a project."""
     from .worker import process_until_done
 
     settings = _settings(ctx)
@@ -202,7 +235,7 @@ def render(
     try:
         project = repo.get_project(conn, project_id)
         if project is None:
-            console.print("[red]Projet introuvable.[/red]")
+            console.print(f"[red]{tr('cli.project_not_found')}[/red]")
             raise typer.Exit(code=1)
         all_moments_list = repo.list_moments(conn, project_id)
         if moment:
@@ -213,7 +246,7 @@ def render(
         else:
             selection = [item for item in all_moments_list if item["selected"]]
         if not selection:
-            console.print("[yellow]Aucun passage à monter.[/yellow]")
+            console.print(f"[yellow]{tr('cli.no_moment')}[/yellow]")
             raise typer.Exit(code=1)
 
         overrides = {
@@ -256,7 +289,7 @@ def render(
         conn.close()
 
     for clip_id, job_id in pending:
-        console.print(f"Rendu [bold]{clip_id}[/bold]…")
+        console.print(tr("cli.rendering", id=clip_id))
         result = process_until_done(settings, job_id=job_id)
         conn = connect(settings.db_path, check_same_thread=False)
         try:
@@ -266,27 +299,29 @@ def render(
         if result["status"] == "done" and clip and clip.get("output_path"):
             console.print(f"  [green]✓[/green] {clip['output_path']}")
         else:
-            console.print(f"  [red]✗[/red] {result.get('error') or 'rendu impossible'}")
+            console.print(
+                f"  [red]✗[/red] {result.get('error') or tr('cli.render_failed')}"
+            )
 
 
-@app.command("clips")
+@app.command("clips", help=tr("cli.clips_help"))
 def clips(ctx: typer.Context) -> None:
-    """Liste les clips de tous les projets."""
+    """List the clips of every project."""
     conn = connect(_settings(ctx).db_path, check_same_thread=False)
     try:
         items = repo.list_all_clips(conn)
     finally:
         conn.close()
     if not items:
-        console.print("[dim]Aucun clip monté.[/dim]")
+        console.print(f"[dim]{tr('cli.no_clips')}[/dim]")
         return
-    table = Table(title="Clips")
-    table.add_column("Id")
-    table.add_column("Titre")
-    table.add_column("Durée", justify="right")
-    table.add_column("Format")
-    table.add_column("Statut")
-    table.add_column("Fichier")
+    table = Table(title=tr("cli.clips_page"))
+    table.add_column(tr("cli.col.id"))
+    table.add_column(tr("cli.col.title"))
+    table.add_column(tr("cli.col.duration"), justify="right")
+    table.add_column(tr("cli.col.format"))
+    table.add_column(tr("cli.col.status"))
+    table.add_column(tr("cli.col.file"))
     for clip in items:
         table.add_row(
             clip["id"],
@@ -299,29 +334,35 @@ def clips(ctx: typer.Context) -> None:
     console.print(table)
 
 
-@app.command()
+@app.command(help=tr("cli.doctor_help"))
 def doctor(ctx: typer.Context) -> None:
-    """Vérifie ffmpeg, le modèle Whisper, l'IA et le disque."""
+    """Check ffmpeg, the Whisper model, the AI, and the disk."""
     from .ai import AiClient
     from .pipeline.transcribe import probe_model
 
     settings = _settings(ctx)
-    table = Table(title="Diagnostic")
-    table.add_column("Contrôle")
-    table.add_column("État")
-    table.add_column("Détail")
+    table = Table(title=tr("cli.doctor_title"))
+    table.add_column(tr("cli.col.check"))
+    table.add_column(tr("cli.col.state"))
+    table.add_column(tr("cli.col.detail"))
 
     def add(label: str, ok: bool, detail: str) -> None:
-        table.add_row(label, "[green]ok[/green]" if ok else "[red]échec[/red]", detail)
+        state = tr("cli.ok") if ok else tr("cli.failed_state")
+        color = "green" if ok else "red"
+        table.add_row(label, f"[{color}]{state}[/{color}]", detail)
 
-    add("ffmpeg", bool(shutil.which("ffmpeg")), shutil.which("ffmpeg") or "absent")
-    add("ffprobe", bool(shutil.which("ffprobe")), shutil.which("ffprobe") or "absent")
+    add("ffmpeg", bool(shutil.which("ffmpeg")), shutil.which("ffmpeg") or tr("cli.absent"))
+    add("ffprobe", bool(shutil.which("ffprobe")), shutil.which("ffprobe") or tr("cli.absent"))
 
     whisper = probe_model(settings)
     add(
-        f"Whisper « {whisper['model']} »",
+        tr("cli.whisper_label", model=whisper["model"]),
         True,
-        f"{whisper['size_mb']} Mo, {'téléchargé' if whisper['downloaded'] else 'à télécharger'}",
+        tr(
+            "cli.downloaded_size",
+            size=whisper["size_mb"],
+            state=tr("cli.downloaded") if whisper["downloaded"] else tr("cli.to_download"),
+        ),
     )
 
     try:
@@ -335,25 +376,29 @@ def doctor(ctx: typer.Context) -> None:
             conn.close()
         probe = AiClient(settings, config).probe()
         add(
-            f"IA — {probe.get('provider')}/{probe.get('model')}",
+            tr(
+                "cli.ai_label",
+                provider=probe.get("provider"),
+                model=probe.get("model"),
+            ),
             bool(probe.get("ok")),
-            str(probe.get("detail") or f"clé acceptée ({describe['source']})"),
+            str(probe.get("detail") or tr("cli.key_accepted", source=describe["source"])),
         )
     except PehiError as exc:
-        add(f"IA — {settings.ai_provider}", False, str(exc))
+        add(tr("cli.ai_label", provider=settings.ai_provider, model=""), False, str(exc))
 
     free = free_disk_gb(settings.data_dir)
-    add("Disque", free > 0.6, f"{free:.1f} Go libres")
-    add("Base", settings.db_path.is_file(), str(settings.db_path.resolve()))
+    add(tr("cli.database_label"), settings.db_path.is_file(), str(settings.db_path.resolve()))
+    add(tr("doctor.disk"), free > 0.6, tr("cli.free", gb=free))
     console.print(table)
 
 
-@app.command()
+@app.command(help=tr("cli.clean_help"))
 def clean(
     ctx: typer.Context,
-    everything: bool = typer.Option(False, "--all", help="Supprime aussi vidéos, clips et données"),
+    everything: bool = typer.Option(False, "--all", help=tr("cli.all_media_option")),
 ) -> None:
-    """Vide les caches (et éventuellement les médias)."""
+    """Clear the caches (and optionally the media)."""
     settings = _settings(ctx)
     settings.ensure_dirs()
     if everything:
@@ -363,57 +408,66 @@ def clean(
                     shutil.rmtree(child, ignore_errors=True)
                 else:
                     child.unlink(missing_ok=True)
-        console.print("[green]Médias et clips supprimés (la base est conservée).[/green]")
+        console.print(f"[green]{tr('cli.media_removed')}[/green]")
     for folder in (settings.transcripts_cache_dir, settings.posters_cache_dir):
         for child in folder.iterdir():
             if child.is_file():
                 child.unlink(missing_ok=True)
-    console.print(f"[green]Caches vidés[/green] — {settings.cache_dir.resolve()}")
+    console.print(
+        f"[green]{tr('cli.caches_cleared', path=settings.cache_dir.resolve())}[/green]"
+    )
 
 
 def _print_project(conn, project_id: str) -> None:
     project = repo.get_project(conn, project_id)
     if project is None:
-        console.print("[red]Projet introuvable.[/red]")
+        console.print(f"[red]{tr('cli.project_not_found')}[/red]")
         raise typer.Exit(code=1)
     console.print(
         f"\n[bold]{project['title']}[/bold]  ({project['id']}) — "
-        f"{friendly_duration(project.get('duration') or 0)}, {project['status']}"
+        f"{friendly_duration(project.get('duration') or 0)}, {_status(project['status'])}"
     )
     if project.get("error"):
         console.print(f"[red]{project['error']}[/red]")
 
     moments = repo.list_moments(conn, project_id)
     if moments:
-        table = Table(title=f"Passages ({len(moments)})")
-        table.add_column("Id")
-        table.add_column("Score", justify="right")
-        table.add_column("Titre")
-        table.add_column("Début", justify="right")
-        table.add_column("Fin", justify="right")
-        table.add_column("Catégorie")
-        table.add_column("Retenu", justify="center")
+        table = Table(title=tr("cli.moments_title", n=len(moments)))
+        table.add_column(tr("cli.col.id"))
+        table.add_column(tr("cli.col.score"), justify="right")
+        table.add_column(tr("cli.col.title"))
+        table.add_column(tr("cli.col.start"), justify="right")
+        table.add_column(tr("cli.col.end"), justify="right")
+        table.add_column(tr("cli.col.category"))
+        table.add_column(tr("cli.col.kept"), justify="center")
         for moment in moments:
+            category_key = f"category.{moment['category']}"
+            category = tr(category_key)
             table.add_row(
                 moment["id"],
                 f"{moment['score']:.0f}",
                 moment["title"][:52],
                 fmt_timecode_ms(moment["start_time"]),
                 fmt_timecode_ms(moment["end_time"]),
-                moment["category"],
+                moment["category"] if category == category_key else category,
                 "✓" if moment["selected"] else "—",
             )
         console.print(table)
 
     clips = repo.list_clips(conn, project_id)
     if clips:
-        table = Table(title=f"Clips ({len(clips)})")
-        table.add_column("Id")
-        table.add_column("Titre")
-        table.add_column("Statut")
-        table.add_column("Fichier")
+        table = Table(title=tr("cli.clips_title", n=len(clips)))
+        table.add_column(tr("cli.col.id"))
+        table.add_column(tr("cli.col.title"))
+        table.add_column(tr("cli.col.status"))
+        table.add_column(tr("cli.col.file"))
         for clip in clips:
-            table.add_row(clip["id"], clip["title"][:40], clip["status"], clip.get("output_path") or "—")
+            table.add_row(
+                clip["id"],
+                clip["title"][:40],
+                _status(clip["status"]),
+                clip.get("output_path") or "—",
+            )
         console.print(table)
 
 

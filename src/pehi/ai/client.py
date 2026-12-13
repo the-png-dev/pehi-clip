@@ -17,6 +17,7 @@ import httpx
 
 from ..config import AiConfig, Settings
 from ..errors import AiError
+from ..i18n import tr
 
 log = logging.getLogger("pehi.ai")
 
@@ -27,7 +28,7 @@ def parse_json_loose(text: str) -> dict:
     """Extrait un objet JSON même si le modèle l'a entouré de texte ou de fences."""
     raw = (text or "").strip()
     if not raw:
-        raise AiError("réponse vide du modèle")
+        raise AiError(tr("ai.empty_response"))
     if raw.startswith("```"):
         raw = raw.split("```", 2)[1] if raw.count("```") >= 2 else raw.strip("`")
         if raw.lstrip().lower().startswith("json"):
@@ -35,14 +36,16 @@ def parse_json_loose(text: str) -> dict:
     start = raw.find("{")
     end = raw.rfind("}")
     if start == -1 or end <= start:
-        raise AiError(f"aucun objet JSON dans la réponse : {raw[:160]!r}")
+        raise AiError(tr("ai.no_json_in_response", tail=repr(raw[:160])))
     candidate = raw[start : end + 1]
     try:
         parsed = json.loads(candidate)
     except json.JSONDecodeError as exc:
-        raise AiError(f"JSON invalide ({exc.msg}) : {candidate[:200]!r}") from exc
+        raise AiError(
+            tr("ai.invalid_json", error=exc.msg, sample=repr(candidate[:200]))
+        ) from exc
     if not isinstance(parsed, dict):
-        raise AiError("le modèle n'a pas renvoyé un objet JSON")
+        raise AiError(tr("ai.no_json_object"))
     return parsed
 
 
@@ -112,7 +115,7 @@ class AiClient:
                     timeout=self.settings.ai_timeout_s,
                 )
             except httpx.HTTPError as exc:
-                last_error = f"réseau : {exc}"
+                last_error = tr("ai.network", error=exc)
                 if attempt < self.settings.ai_retries:
                     time.sleep(1.5 * (attempt + 1))
                     continue
@@ -130,28 +133,23 @@ class AiClient:
                     log.info("le fournisseur refuse response_format, rejeu en texte")
                     self._json_mode = False
                     continue
-                raise AiError(f"requête refusée (400) : {detail}")
+                raise AiError(tr("ai.rejected_400", detail=detail))
 
             if response.status_code in (401, 403):
-                raise AiError(
-                    "clé refusée par le fournisseur (401/403) — vérifie OPENCODE_API_KEY "
-                    "et le forfait OpenCode Go"
-                )
+                raise AiError(tr("ai.key_rejected_opencode"))
             if response.status_code == 429 or response.status_code >= 500:
-                last_error = f"HTTP {response.status_code} : {(response.text or '')[:200]}"
+                last_error = f"HTTP {response.status_code}: {(response.text or '')[:200]}"
                 if attempt < self.settings.ai_retries:
                     time.sleep(2.0 * (attempt + 1))
                     continue
-                raise AiError(f"fournisseur indisponible — {last_error}")
+                raise AiError(tr("ai.provider_unavailable", detail=last_error))
             if response.status_code != 200:
-                raise AiError(
-                    f"HTTP {response.status_code} : {(response.text or '')[:300]}"
-                )
+                raise AiError(f"HTTP {response.status_code}: {(response.text or '')[:300]}")
 
             try:
                 data = response.json()
             except ValueError as exc:
-                raise AiError("réponse du fournisseur non-JSON") from exc
+                raise AiError(tr("ai.non_json")) from exc
 
             usage = data.get("usage") or {}
             self.usage["requests"] += 1
@@ -160,7 +158,7 @@ class AiClient:
 
             choices = data.get("choices") or []
             if not choices:
-                raise AiError("réponse sans choix")
+                raise AiError(tr("ai.no_choice"))
             message = choices[0].get("message") or {}
             content = message.get("content")
             if isinstance(content, list):
@@ -170,12 +168,16 @@ class AiClient:
             if not (content or "").strip():
                 reasoning = message.get("reasoning_content") or ""
                 raise AiError(
-                    "le modèle n'a produit aucun contenu final"
-                    + (f" (raisonnement : {reasoning[:120]!r})" if reasoning else "")
+                    tr("ai.no_final_content")
+                    + (
+                        tr("ai.reasoning_suffix", reasoning=repr(reasoning[:120]))
+                        if reasoning
+                        else ""
+                    )
                 )
             return str(content)
 
-        raise AiError(last_error or "appel modèle impossible")
+        raise AiError(last_error or tr("ai.call_failed"))
 
     def chat_json(
         self,
@@ -204,15 +206,15 @@ class AiClient:
         try:
             response = httpx.get(url, headers=self._headers(), timeout=20)
         except httpx.HTTPError as exc:
-            raise AiError(f"réseau : {exc}") from exc
+            raise AiError(tr("ai.network", error=exc)) from exc
         if response.status_code in (401, 403):
-            raise AiError("clé refusée par le fournisseur (401/403)")
+            raise AiError(tr("ai.key_rejected"))
         if response.status_code != 200:
-            raise AiError(f"HTTP {response.status_code} : {(response.text or '')[:200]}")
+            raise AiError(f"HTTP {response.status_code}: {(response.text or '')[:200]}")
         try:
             data = response.json()
         except ValueError as exc:
-            raise AiError("le fournisseur n'a pas renvoyé de JSON") from exc
+            raise AiError(tr("ai.no_json")) from exc
         items = data.get("data") if isinstance(data, dict) else None
         models = [
             str(item.get("id"))
@@ -223,7 +225,12 @@ class AiClient:
 
     def probe(self) -> dict:
         if self.cfg.provider == "mock":
-            return {"ok": True, "provider": "mock", "model": "mock", "detail": "mode hors-ligne"}
+            return {
+                "ok": True,
+                "provider": "mock",
+                "model": "mock",
+                "detail": tr("ai.offline_probe"),
+            }
         url = f"{self.cfg.base_url.rstrip('/')}/models"
         try:
             response = httpx.get(url, headers=self._headers(), timeout=15)
@@ -232,21 +239,21 @@ class AiClient:
                 "ok": False,
                 "provider": self.cfg.provider,
                 "model": self.cfg.model,
-                "detail": f"réseau : {exc}",
+                "detail": tr("ai.network", error=exc),
             }
         if response.status_code in (401, 403):
             return {
                 "ok": False,
                 "provider": self.cfg.provider,
                 "model": self.cfg.model,
-                "detail": "clé refusée (401/403)",
+                "detail": tr("ai.key_rejected"),
             }
         if response.status_code == 404:
             return {
                 "ok": True,
                 "provider": self.cfg.provider,
                 "model": self.cfg.model,
-                "detail": "endpoint /models absent — clé non vérifiée",
+                "detail": tr("ai.models_endpoint_missing"),
             }
         if response.status_code != 200:
             return {
@@ -264,6 +271,6 @@ class AiClient:
             "ok": True,
             "provider": self.cfg.provider,
             "model": self.cfg.model,
-            "detail": "" if present or not ids else "modèle absent du catalogue",
+            "detail": "" if present or not ids else tr("ai.model_missing"),
             "models": ids[:12],
         }

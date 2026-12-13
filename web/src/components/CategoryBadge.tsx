@@ -1,7 +1,11 @@
-import { CATEGORY_COLORS, CATEGORY_LABELS } from "../lib/format";
+import { useI18n } from "../i18n";
 import { cn } from "../lib/cn";
+import { CATEGORY_COLORS } from "../lib/format";
 
 export function CategoryBadge({ category, className }: { category: string; className?: string }) {
+  const { t } = useI18n();
+  const key = `category.${category}`;
+  const label = t(key);
   return (
     <span
       className={cn(
@@ -10,7 +14,7 @@ export function CategoryBadge({ category, className }: { category: string; class
         className,
       )}
     >
-      {CATEGORY_LABELS[category] ?? category}
+      {label === key ? category : label}
     </span>
   );
 }

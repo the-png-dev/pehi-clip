@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from ..config import SCORE_WEIGHTS
+from ..i18n import tr
 from ..models import Criteria, MomentCandidate, Segment
 from ..util import clamp
 
@@ -105,18 +106,18 @@ def _justification(criteria: Criteria, found: dict[str, list[str]]) -> str:
     reasons: list[str] = []
     if found.get("controverse"):
         reasons.append(
-            "affirmation tranchée (« " + " », « ".join(found["controverse"][:2]) + " »)"
+            tr("mock.reason.controversy", terms="”, “".join(found["controverse"][:2]))
         )
     if found.get("emotion"):
-        reasons.append("charge émotionnelle nette (« " + found["emotion"][0] + " »)")
+        reasons.append(tr("mock.reason.emotion", term=found["emotion"][0]))
     if found.get("pedagogie"):
-        reasons.append("explication concrète et réutilisable")
+        reasons.append(tr("mock.reason.pedagogy"))
     if found.get("anecdote") or found.get("humour"):
-        reasons.append("récit personnel ou touche d'humour, propice au partage")
+        reasons.append(tr("mock.reason.story"))
     if not reasons:
-        reasons.append("passage cohérent, facile à suivre hors contexte")
+        reasons.append(tr("mock.reason.coherent"))
     if criteria.autonomy >= 7:
-        reasons.append("compréhensible sans le reste de la vidéo")
+        reasons.append(tr("mock.reason.standalone"))
     return "; ".join(reasons) + "."
 
 
@@ -168,8 +169,10 @@ def propose(segments: list[Segment], *, max_moments: int = 6) -> list[MomentCand
         found = _hits(text)
         candidates.append(
             MomentCandidate(
-                title=_title(core[0].text, f"Passage {len(candidates) + 1}"),
-                description="Passage repéré hors-ligne (heuristique de démonstration).",
+                title=_title(
+                    core[0].text, tr("mock.passage", n=len(candidates) + 1)
+                ),
+                description=tr("mock.description"),
                 category=_category(criteria),  # type: ignore[arg-type]
                 quote=text[:320],
                 criteria=criteria,
