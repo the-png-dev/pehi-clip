@@ -102,7 +102,19 @@ export function SubtitlePreview({
             } else if (isActive) {
               if (highlight !== "none") style.color = active;
               if (highlight === "halo") {
-                style.textShadow = `0 0 5px ${halo}, 0 0 14px ${withAlpha(halo, "99")}`;
+                style.textShadow = [
+                  "0.085em 0 0",
+                  "-0.085em 0 0",
+                  "0 0.085em 0",
+                  "0 -0.085em 0",
+                  "0.06em 0.06em 0",
+                  "-0.06em -0.06em 0",
+                  "0.06em -0.06em 0",
+                  "-0.06em 0.06em 0",
+                ]
+                  .map((offset) => `${offset} ${halo}`)
+                  .concat(`0 0 12px ${withAlpha(halo, "99")}`)
+                  .join(", ");
               }
               if (highlight === "underline") {
                 style.textDecoration = "underline";

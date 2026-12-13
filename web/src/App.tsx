@@ -77,7 +77,7 @@ function Shell() {
                 )}
               />
               <span className="text-[11px] font-medium text-text/90">
-                {configured ? "IA connectée" : "IA à configurer"}
+                {configured ? "IA configurée" : "IA à configurer"}
               </span>
             </div>
             <p className="mono-num mt-1.5 truncate text-[10px] text-dim">

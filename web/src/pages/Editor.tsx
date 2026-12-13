@@ -103,6 +103,7 @@ const FALLBACK_PRESET: SubtitlePreset = {
   uppercase: true,
   bold: true,
   max_words: 3,
+  max_chars: 20,
   size: 74,
   emphasis: false,
   colors: { primary: "#FFFFFF", active: "#FFC24B", outline: "#08080A", halo: "#FFC24B" },
@@ -189,7 +190,16 @@ function payload(draft: Draft, settings: AppSettings) {
         halo,
         size: sizeFor(settings, draft),
         max_words: draft.maxWords,
-        max_chars: Math.max(10, Math.min(54, Math.round(draft.maxWords * 9))),
+        max_chars: Math.max(
+          8,
+          Math.min(
+            60,
+            Math.round(
+              (preset.max_chars ?? 20) *
+                (draft.maxWords / Math.max(1, preset.max_words)),
+            ),
+          ),
+        ),
         uppercase: draft.uppercase,
         emphasis: draft.emphasis,
       },
@@ -298,9 +308,9 @@ export default function Editor() {
       position: next.position,
       accent: next.colors.active,
       sizeTier: "standard",
-      maxWords: next.max_words,
-      uppercase: next.uppercase,
-      emphasis: next.emphasis,
+      maxWords: Number(next.max_words),
+      uppercase: Boolean(next.uppercase),
+      emphasis: Boolean(next.emphasis),
     });
   };
 

@@ -357,6 +357,7 @@ def preset_catalog() -> list[dict[str, Any]]:
                 "uppercase": style["uppercase"],
                 "bold": style["bold"],
                 "max_words": style["max_words"],
+                "max_chars": style["max_chars"],
                 "size": style["size"],
                 "emphasis": style["emphasis"],
                 "colors": {
@@ -499,6 +500,8 @@ def _emphatic_token(token: str) -> bool:
     bare = token.strip(" .,;:!?…'’\"«»()[]")
     if not bare:
         return False
+    if any(char.isdigit() for char in bare):
+        return True
     if len(bare) >= 9:
         return True
     if bare.isupper() and len(bare) >= 3:
@@ -734,10 +737,10 @@ def build_ass(
 
                 color = palette[word_index % len(palette)] if palette else active_color
                 word_index += 1
-                token = str(word["w"]).strip()
-                if bool(style["uppercase"]):
-                    token = token.upper()
-                emphasized = _emphatic_token(token)
+                raw_token = str(word["w"]).strip()
+                # L'emphase se juge sur le texte source : en capitales forcées,
+                # tous les mots paraîtraient « forts ».
+                emphasized = _emphatic_token(raw_token)
                 active_tags = _active_tags(style, color, emphasized=emphasized)
 
                 chunks: list[str] = []
