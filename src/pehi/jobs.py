@@ -187,9 +187,43 @@ def cancel_pending(conn, project_id: str, *, keep: str = "") -> None:
     )
 
 
-def cancel_for_clip(conn, clip_id: str) -> None:
+def cancel_for_clip(conn, clip_id: str, *, kind: str | None = None) -> None:
+    """Annule les travaux en file d'un clip, éventuellement d'un seul type.
+
+    Le rendu annule ses propres travaux sans toucher à une publication déjà
+    programmée : `kind='render'`.
+    """
+    if kind is None:
+        conn.execute(
+            """UPDATE jobs SET status = 'cancelled', finished_at = ?, stage = 'Annulé'
+               WHERE clip_id = ? AND status = 'queued'""",
+            (now_iso(), clip_id),
+        )
+        return
     conn.execute(
         """UPDATE jobs SET status = 'cancelled', finished_at = ?, stage = 'Annulé'
-           WHERE clip_id = ? AND status = 'queued'""",
-        (now_iso(), clip_id),
+           WHERE clip_id = ? AND status = 'queued' AND kind = ?""",
+        (now_iso(), clip_id, kind),
     )
+
+
+def cancel_publication_jobs(conn, publication_id: str) -> int:
+    """Annule le travail d'envoi en attente d'une publication précise."""
+    rows = conn.execute(
+        "SELECT id, payload FROM jobs WHERE kind = 'publish' AND status = 'queued'"
+    ).fetchall()
+    count = 0
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if payload.get("publication_id") != publication_id:
+            continue
+        conn.execute(
+            """UPDATE jobs SET status = 'cancelled', finished_at = ?, stage = 'Annulé'
+               WHERE id = ?""",
+            (now_iso(), row["id"]),
+        )
+        count += 1
+    return count

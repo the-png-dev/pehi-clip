@@ -25,3 +25,7 @@ class AiError(PehiError):
 
 class RenderError(PehiError):
     """Échec du montage ffmpeg."""
+
+
+class PublishError(PehiError):
+    """Plateforme de publication injoignable, jeton expiré ou envoi refusé."""

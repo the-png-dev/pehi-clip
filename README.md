@@ -26,6 +26,8 @@ choisit les passages, ajuste les coupes, lance le rendu.
 - Coupes **ancrées au mot et à la phrase**, séquences complètes, marges contextuelles, durée contrôlée.
 - Montage ffmpeg : 9:16 / 1:1 / 16:9 / 4:5, recadrage visage (OpenCV), fond flou
   en repli, sous-titres ASS mot par mot, accroche, watermark, barre de progression.
+- **Publication YouTube et TikTok** : OAuth, upload résumable, `publishAt`
+  natif côté YouTube, ordonnanceur local et mode brouillon côté TikTok.
 - Interface React : tableau de bord, import, cartes de passages, éditeur, réglages.
 - API FastAPI asynchrone (table `jobs` + worker) et CLI Typer équivalente.
 - Mode `mock` déterministe : tout le pipeline fonctionne sans clé IA.
@@ -147,6 +149,52 @@ surlignage, la position, la teinte d'accent, la taille et le nombre de mots. Les
 valeurs invalides ou hors bornes sont ramenées au preset, jamais transmises
 telles quelles à libass.
 
+### 6. Publication YouTube et TikTok (optionnelle)
+
+Le clip rendu peut être envoyé sur YouTube ou TikTok depuis l'éditeur. Le worker
+s'en occupe comme d'un rendu : la table `publications` porte la plateforme, le
+titre, la description, la visibilité, le mode d'envoi et l'échéance.
+
+**YouTube**
+
+1. **OAuth** : Réglages → Publication reçoit l'identifiant et le secret d'un
+   client OAuth Google (scope `youtube.upload` + lecture de la chaîne). Le
+   bouton « Connecter YouTube » ouvre le consentement ; le retour OAuth est
+   capté sur `/api/oauth/youtube/callback`. Les jetons restent dans
+   `app_settings` (base locale), jamais dans les réponses API.
+2. **Envoi immédiat** : la vidéo part tout de suite, en publique, non répertoriée
+   ou privée.
+3. **Programmation** : l'envoi démarre immédiatement en privé avec
+   `status.publishAt` ; YouTube rend la vidéo publique à l'heure choisie, même
+   si Pehi-Clip est arrêté. L'upload résumable se fait par blocs de 8 Mio avec
+   reprise en cas de coupure réseau.
+
+**TikTok**
+
+1. **OAuth PKCE** : client key + secret de l'application TikTok (Login Kit),
+   scopes `user.info.basic`, `video.upload`, `video.publish`. Le retour est
+   capté sur `/api/oauth/tiktok/callback`. TikTok exige en général une URL de
+   redirection HTTPS : `TIKTOK_REDIRECT_URI` permet de pointer vers un tunnel
+   (Cloudflare, ngrok…) quand Pehi-Clip reste en local.
+2. **Publication directe** ou **brouillon** : le mode direct publie sur le
+   compte ; le mode brouillon dépose le MP4 dans la boîte de réception TikTok,
+   où l'utilisateur ajoute la couverture et finalise depuis son téléphone.
+3. **Programmation locale** : TikTok n'a pas d'équivalent à `publishAt`. Une
+   publication programmée reste dans la base et le worker déclenche l'envoi à
+   l'échéance. **Le serveur doit donc tourner à ce moment-là.** L'upload se fait
+   par blocs de 10 Mio (minimum 5 Mio par bloc) et le statut définitif est
+   interrogé ensuite (`processing` → `published` ou `failed`).
+4. **Suivi** : la page Publications liste les envois à venir et l'historique,
+   permet d'annuler avant l'envoi et de relancer un échec. Un clip déjà publié
+   doit être supprimé sur la plateforme : l'API ne le retire pas.
+
+Une application TikTok non auditée ne peut publier en direct qu'en privé
+(`SELF_ONLY`) ; le mode brouillon contourne cette limite. Côté YouTube, l'API
+comptabilise 1 600 unités par upload sur les 10 000 unités quotidiennes par
+défaut, soit **≈ 6 clips/jour**. Une application OAuth Google en mode « test »
+voit son refresh token expirer au bout de 7 jours ; il faut la passer en
+production (ou reconnecter chaque semaine).
+
 ## Interface
 
 ![Tableau de bord](docs/screenshots/tableau-de-bord.png)
@@ -158,8 +206,9 @@ telles quelles à libass.
 | **Tableau de bord** | Stats, projets récents, état des traitements |
 | **Nouveau projet** | Dépôt de fichier ou lien, titre, langue |
 | **Projet** | Progression, cartes de passages (score, catégorie, citation, justification), filtre, transcription, clips |
-| **Éditeur** | Points de coupe, format, cadrage, sous-titres animés (preset, animation, halo, position, accent), aperçu, accroche, watermark, rendu, téléchargement |
-| **Réglages** | IA, Whisper, montage, diagnostic, commandes |
+| **Éditeur** | Points de coupe, format, cadrage, sous-titres animés (preset, animation, halo, position, accent), aperçu, accroche, watermark, rendu, téléchargement, **publication YouTube / TikTok** |
+| **Publications** | Envois à venir, historique, statuts, annulation et relance, par plateforme |
+| **Réglages** | IA, YouTube, TikTok, Whisper, montage, diagnostic, commandes |
 
 ## CLI
 
@@ -196,6 +245,11 @@ uv run pehi clean [--all]                   # caches (et médias)
 | `CLIP_MIN_S` / `CLIP_MAX_S` | 12 / 90 | bornes de durée |
 | `SUBTITLE_PRESET` | `impact` | style par défaut (`impact`, `clean`, `punch`, `hormozi`, `karaoke`, `neon`, `bounce`, `cinema`, `vivid`) |
 | `FONT_FAMILY` | `Helvetica Neue` | police libass |
+| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` | — | client OAuth Google (ou Réglages → Publication) |
+| `PUBLIC_BASE_URL` | `http://127.0.0.1:8720` | URL utilisée pour les URI de retour OAuth |
+| `YOUTUBE_CATEGORY_ID` | `22` | catégorie YouTube (22 = People & Blogs) |
+| `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` | — | client Login Kit TikTok (ou Réglages → Publication) |
+| `TIKTOK_REDIRECT_URI` | — | URI de retour TikTok explicite (HTTPS, tunnel…) |
 | `DATA_DIR` / `DB_PATH` | `data` / `data/pehi.sqlite` | stockage local |
 
 OpenCode Go exige l'en-tête `x-opencode-session` (sans lui : `400
@@ -228,8 +282,11 @@ src/pehi/
 ├─ cli.py            commandes Typer/Rich
 ├─ config.py         Settings (pydantic-settings) + contrats fournisseurs
 ├─ ai_config.py      configuration IA à chaud : base, .env, masquage, validation
+├─ youtube.py        OAuth Google, upload résumable, publishAt
+├─ tiktok.py         OAuth PKCE, init direct/inbox, upload, statut
+├─ publications.py   réglages OAuth, jetons, ordonnanceur, exécution
 ├─ db.py             schéma SQLite idempotent (WAL)
-├─ repo.py           accès projets / segments / passages / clips
+├─ repo.py           accès projets / segments / passages / clips / publications
 ├─ jobs.py           file de travaux atomique
 ├─ worker.py         exécution des jobs, états, reprise
 ├─ models.py         modèles Pydantic (segment, critères, passage)
@@ -268,8 +325,11 @@ déduplication, fenêtrage, parsing tolérant des réponses du modèle, contrat
 OpenCode Go, ASS, placement des mots, import (sans déplacement du fichier),
 cycle des jobs, pipeline worker complet (transcription simulée), échec de rendu
 non fatal, API et streaming Range, cadrage (visage stable, détections
-incohérentes, crop mobile sans virgule dans l'expression ffmpeg), et trois
-rendus verticaux vérifiés à ffprobe.
+incohérentes, crop mobile sans virgule dans l'expression ffmpeg), trois rendus
+verticaux vérifiés à ffprobe, et publications YouTube / TikTok (URL OAuth,
+échange et rafraîchissement de jetons, PKCE, upload résumable par blocs, erreurs
+de quota, échéance `publishAt`, ordonnanceur local TikTok, polling de statut,
+échec d'envoi non fatal pour le clip).
 
 ## Mesures sur cette machine (M1, 8 cœurs, 16 Go)
 
@@ -304,6 +364,13 @@ quelques minutes d'analyse et de rendu.
 - **Séquences trop longues** : une histoire complète qui dépasse 95 s (90 s de
   cible + 5 s de tolérance) est écartée plutôt que coupée. Pour la garder,
   augmente `CLIP_MAX_S` ou découpe-la à la main dans l'éditeur.
+- **TikTok programmé = serveur allumé** : TikTok n'a pas de `publishAt`. Une
+  publication programmée est déclenchée par le worker à l'échéance ; si
+  Pehi-Clip est arrêté à ce moment-là, l'envoi attend le prochain démarrage.
+  Les applications TikTok non auditées sont limitées aux publications privées
+  en mode direct (passer par le mode brouillon pour publier depuis l'app).
+- **Quota YouTube** : ≈ 6 envois par jour avec le quota API par défaut, et une
+  application OAuth en mode test perd son refresh token au bout de 7 jours.
 
 ## Dépannage
 
@@ -317,6 +384,13 @@ quelques minutes d'analyse et de rendu.
 | Téléchargement Whisper bloqué | relance avec `HF_HUB_DISABLE_XET=1` (le CDN simple passe mieux que Xet sur certains réseaux) |
 | `transcription échouée : metadata_errors` | PyAV 19 a retiré l'argument ; le projet épingle `av<17` |
 | `espace disque insuffisant` | `uv run pehi clean --all` |
+| YouTube : `redirect_uri_mismatch` | l'URI affichée dans Réglages doit être déclarée à l'identique dans Google Cloud Console |
+| YouTube : `quotaExceeded` | quota API atteint (~6 envois/jour) — attendre le lendemain ou demander une augmentation |
+| YouTube : `invalid_grant` au refresh | refresh token expiré (mode test, 7 jours) — reconnecter le compte |
+| TikTok : `redirect_uri` refusée | l'URI doit être enregistrée dans le portail et souvent en HTTPS (`TIKTOK_REDIRECT_URI`) |
+| TikTok : `scope` / `unauthorized` | ajouter Login Kit + Content Posting API et les scopes, puis reconnecter |
+| TikTok : `spam_risk_too_many_posts` | limite de publications TikTok atteinte — attendre |
+| TikTok : `privacy_level` refusé | application non auditée : publier en privé ou passer par le mode brouillon |
 
 ## Open source et contributions
 
@@ -340,5 +414,3 @@ make check   # ruff + pytest + typecheck React
 
 Si tu publies une version modifiée, garde l'avis de copyright d'origine (et, par
 courtoisie, un lien vers ce dépôt).
-# pehi-clip
-# pehi-clip

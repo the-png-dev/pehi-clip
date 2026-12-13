@@ -336,6 +336,121 @@ def get_subtitles(conn, clip_id: str) -> list[dict]:
     return rows_to_dicts(rows)
 
 
+# ------------------------------------------------------------------ publications
+def _publication_dict(row) -> dict:
+    publication = dict(row)
+    publication["tags"] = json.loads(publication.get("tags") or "[]")
+    return publication
+
+
+def create_publication(
+    conn,
+    *,
+    clip_id: str,
+    title: str,
+    description: str = "",
+    tags: list[str] | None = None,
+    privacy: str = "public",
+    mode: str = "schedule",
+    delivery: str = "direct",
+    publish_at: str = "",
+    status: str = "queued",
+    platform: str = "youtube",
+) -> dict:
+    publication_id = _id("pub")
+    stamp = now_iso()
+    conn.execute(
+        """INSERT INTO publications
+           (id, clip_id, platform, title, description, tags, privacy, mode,
+            delivery, publish_at, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            publication_id,
+            clip_id,
+            platform,
+            title,
+            description,
+            _json(tags or []),
+            privacy,
+            mode,
+            delivery,
+            publish_at,
+            status,
+            stamp,
+            stamp,
+        ),
+    )
+    return get_publication(conn, publication_id)  # type: ignore[return-value]
+
+
+def get_publication(conn, publication_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM publications WHERE id = ?", (publication_id,)
+    ).fetchone()
+    return _publication_dict(row) if row else None
+
+
+def list_publications(
+    conn,
+    *,
+    clip_id: str = "",
+    project_id: str = "",
+    limit: int = 200,
+) -> list[dict]:
+    clauses: list[str] = []
+    values: list[Any] = []
+    if clip_id:
+        clauses.append("p.clip_id = ?")
+        values.append(clip_id)
+    if project_id:
+        clauses.append("c.project_id = ?")
+        values.append(project_id)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"""SELECT p.*, c.title AS clip_title, c.project_id AS project_id,
+                   pr.title AS project_title
+            FROM publications p
+            JOIN clips c ON c.id = p.clip_id
+            JOIN projects pr ON pr.id = c.project_id
+            {where}
+            ORDER BY p.created_at DESC
+            LIMIT ?""",
+        (*values, max(1, min(500, limit))),
+    ).fetchall()
+    return [_publication_dict(row) for row in rows]
+
+
+def has_active_publication(conn, clip_id: str, platform: str = "youtube") -> bool:
+    row = conn.execute(
+        """SELECT 1 FROM publications
+           WHERE clip_id = ? AND platform = ?
+             AND status IN ('queued', 'uploading', 'processing', 'scheduled')
+           LIMIT 1""",
+        (clip_id, platform),
+    ).fetchone()
+    return row is not None
+
+
+PUBLICATION_FIELDS = {
+    "title", "description", "tags", "privacy", "mode", "delivery", "publish_at",
+    "status", "video_id", "video_url", "channel", "error", "uploaded_at",
+}
+
+
+def update_publication(conn, publication_id: str, **fields: Any) -> None:
+    clean = {key: value for key, value in fields.items() if key in PUBLICATION_FIELDS}
+    if "tags" in clean and not isinstance(clean["tags"], str):
+        clean["tags"] = _json(clean["tags"])
+    if not clean:
+        return
+    clean["updated_at"] = now_iso()
+    assignments = ", ".join(f"{key} = ?" for key in clean)
+    conn.execute(
+        f"UPDATE publications SET {assignments} WHERE id = ?",
+        (*clean.values(), publication_id),
+    )
+
+
 # ------------------------------------------------------------------ statistiques
 def stats(conn) -> dict:
     row = conn.execute(

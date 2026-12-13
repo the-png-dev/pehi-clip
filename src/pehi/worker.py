@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import ai_config as ai_config_mod
-from . import jobs, repo
+from . import jobs, publications, repo
 from .config import Settings
 from .db import connect
 from .errors import PehiError
@@ -197,6 +197,20 @@ class Worker:
         jobs.finish(self.conn, job["id"], status="done")
         log.info("clip %s rendu en %.0f s", clip["id"], result["duration"])
 
+    # -------------------------------------------------------------- publication
+    def run_publish(self, job: dict) -> None:
+        def progress(ratio: float, message: str) -> None:
+            self._job_progress(job["id"], ratio, message)
+
+        publications.run_publish(
+            self.settings,
+            self.conn,
+            job,
+            on_progress=progress,
+        )
+        jobs.finish(self.conn, job["id"], status="done")
+        log.info("publication %s traitée", (job.get("payload") or {}).get("publication_id"))
+
     # ------------------------------------------------------------------ boucle
     def process(self, job: dict) -> None:
         log.info("travail %s (%s) pour %s", job["id"], job["kind"], job["project_id"])
@@ -205,6 +219,8 @@ class Worker:
                 self.run_analyze(job)
             elif job["kind"] == "render":
                 self.run_render(job)
+            elif job["kind"] == "publish":
+                self.run_publish(job)
             else:
                 jobs.finish(self.conn, job["id"], status="failed", error="type inconnu")
         except PehiError as exc:
@@ -217,7 +233,8 @@ class Worker:
         log.error("travail %s échoué : %s", job["id"], message)
         jobs.finish(self.conn, job["id"], status="failed", error=message[:800])
         # Un rendu qui échoue ne condamne pas l'analyse : le projet reste
-        # exploitable, seul le clip est marqué en échec.
+        # exploitable, seul le clip est marqué en échec. Un échec de publication
+        # ne doit surtout pas invalider un clip déjà rendu.
         if job["kind"] == "analyze":
             repo.set_progress(
                 self.conn,
@@ -226,10 +243,13 @@ class Worker:
                 stage="Échec",
                 error=message[:800],
             )
-        if job.get("clip_id"):
+        if job["kind"] == "render" and job.get("clip_id"):
             repo.update_clip(self.conn, job["clip_id"], status="failed", error=message[:800])
 
     def run_once(self) -> bool:
+        publications.mark_published(self.conn)
+        publications.enqueue_due_tiktok(self.conn)
+        publications.poll_tiktok(self.settings, self.conn)
         job = jobs.claim(self.conn)
         if job is None:
             return False
@@ -238,6 +258,7 @@ class Worker:
 
     def run_forever(self, *, stop: threading.Event | None = None, poll: float = 1.2) -> None:
         jobs.fail_stale(self.conn)
+        publications.mark_orphaned(self.conn)
         log.info("worker prêt (base %s)", self.settings.db_path)
         while stop is None or not stop.is_set():
             if not self.run_once():

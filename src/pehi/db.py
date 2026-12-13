@@ -119,6 +119,33 @@ CREATE TABLE IF NOT EXISTS subtitles (
 );
 CREATE INDEX IF NOT EXISTS idx_subtitles_clip ON subtitles(clip_id, start_time);
 
+-- Publications planifiées (YouTube pour l'instant). `publish_at` est vide
+-- pour une publication immédiate ; sinon il est stocké en UTC ISO et comparé
+-- lexicographiquement à `now_iso()`.
+CREATE TABLE IF NOT EXISTS publications (
+    id          TEXT PRIMARY KEY,
+    clip_id     TEXT NOT NULL,
+    platform    TEXT NOT NULL DEFAULT 'youtube',
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    tags        TEXT NOT NULL DEFAULT '[]',
+    privacy     TEXT NOT NULL DEFAULT 'public',
+    mode        TEXT NOT NULL DEFAULT 'schedule',
+    delivery    TEXT NOT NULL DEFAULT 'direct',
+    publish_at  TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'queued',
+    video_id    TEXT NOT NULL DEFAULT '',
+    video_url   TEXT NOT NULL DEFAULT '',
+    channel     TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    uploaded_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (clip_id) REFERENCES clips(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_publications_clip ON publications(clip_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_publications_status ON publications(status, publish_at);
+
 -- Réglages modifiables à chaud depuis l'interface (configuration IA…).
 CREATE TABLE IF NOT EXISTS app_settings (
     key        TEXT PRIMARY KEY,
@@ -126,6 +153,22 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at TEXT NOT NULL DEFAULT ''
 );
 """
+
+# Colonnes ajoutées après la première version du schéma. `CREATE TABLE IF NOT
+# EXISTS` ne touche pas une table existante : ces ALTER sont la migration.
+MIGRATIONS: dict[str, dict[str, str]] = {
+    "publications": {
+        "delivery": "TEXT NOT NULL DEFAULT 'direct'",
+    },
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, columns in MIGRATIONS.items():
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, definition in columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
 
 def connect(path: Path | str, *, check_same_thread: bool = True) -> sqlite3.Connection:
@@ -140,6 +183,7 @@ def connect(path: Path | str, *, check_same_thread: bool = True) -> sqlite3.Conn
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.commit()
     return conn
 

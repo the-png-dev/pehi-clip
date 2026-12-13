@@ -135,6 +135,24 @@ class Settings(BaseSettings):
     render_preset: str = "veryfast"
     allow_url_import: bool = True
 
+    # ------------------------------------------------------------ publication
+    # Client OAuth Google (scope youtube.upload). Une configuration enregistrée
+    # depuis l'interface est prioritaire sur ces valeurs.
+    youtube_client_id: str = ""
+    youtube_client_secret: str = ""
+    # URL publique de Pehi-Clip : elle doit correspondre exactement à l'URI de
+    # redirection déclarée dans Google Cloud Console.
+    public_base_url: str = "http://127.0.0.1:8720"
+    # Catégorie YouTube par défaut (22 = People & Blogs).
+    youtube_category_id: str = "22"
+
+    # Client TikTok (Login Kit + Content Posting API). La redirection doit être
+    # enregistrée dans le portail développeur ; TikTok exige en général HTTPS,
+    # d'où la possibilité de pointer vers un tunnel via TIKTOK_REDIRECT_URI.
+    tiktok_client_key: str = ""
+    tiktok_client_secret: str = ""
+    tiktok_redirect_uri: str = ""
+
     # ------------------------------------------------------------------ chemins
     @property
     def media_dir(self) -> Path:

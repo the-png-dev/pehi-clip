@@ -17,13 +17,18 @@ from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 
-from . import __version__, ai_config, jobs, repo
+from . import __version__, ai_config, jobs, publications, repo
 from .ai import AiClient
 from .config import Settings
 from .db import connect, init_db
@@ -38,8 +43,17 @@ from .pipeline.subtitles import (
     preset_catalog,
 )
 from .pipeline.transcribe import probe_model
-from .schemas import REFRAMES, AiSettingsPatch, ClipCreate, ClipPatch, MomentPatch
-from .util import fmt_timecode, free_disk_gb
+from .schemas import (
+    REFRAMES,
+    AiSettingsPatch,
+    ClipCreate,
+    ClipPatch,
+    MomentPatch,
+    PublicationCreate,
+    TiktokSettingsPatch,
+    YoutubeSettingsPatch,
+)
+from .util import fmt_timecode, free_disk_gb, to_utc_iso
 from .worker import start_worker_thread
 
 log = logging.getLogger("pehi.api")
@@ -201,6 +215,12 @@ def create_app(
         data["end_clock"] = fmt_timecode(data["end_time"])
         return data
 
+    def publication_out(publication: dict) -> dict:
+        data = dict(publication)
+        data["tags"] = list(data.get("tags") or [])
+        data["platform"] = data.get("platform") or "youtube"
+        return data
+
     def require_project(conn, project_id: str) -> dict:
         project = repo.get_project(conn, project_id)
         if project is None:
@@ -237,6 +257,10 @@ def create_app(
         ai["allow_url_import"] = settings.allow_url_import
         return {
             "ai": ai,
+            "publications": {
+                "youtube": publications.describe(settings, conn),
+                "tiktok": publications.describe_tiktok(settings, conn),
+            },
             "whisper": probe_model(settings),
             "aspects": list(TARGETS),
             "reframes": list(REFRAMES),
@@ -287,6 +311,104 @@ def create_app(
         ai_config.reset(conn)
         app.state.probe = {"at": 0.0, "value": None}
         return {"ai": ai_config.describe(settings, conn)}
+
+    @app.put("/api/settings/youtube")
+    def update_youtube(body: YoutubeSettingsPatch, conn=Depends(get_conn)) -> dict:
+        """Enregistre le client OAuth Google. Le secret n'est jamais renvoyé."""
+        publications.save_config(
+            settings,
+            conn,
+            client_id=body.client_id,
+            client_secret=body.client_secret,
+            clear_secret=body.clear_client_secret,
+        )
+        return {"youtube": publications.describe(settings, conn)}
+
+    @app.delete("/api/settings/youtube")
+    def reset_youtube(forget: bool = False, conn=Depends(get_conn)) -> dict:
+        """Déconnecte le compte ; `forget=true` oublie aussi le client OAuth."""
+        publications.disconnect(conn, forget_config=forget)
+        return {"youtube": publications.describe(settings, conn)}
+
+    @app.get("/api/oauth/youtube/start")
+    def youtube_start(conn=Depends(get_conn)) -> dict:
+        """Renvoie l'URL de consentement Google (l'interface y redirige)."""
+        return {"url": publications.start_auth(settings, conn)}
+
+    @app.get("/api/oauth/youtube/callback")
+    def youtube_callback(
+        state: str = "",
+        code: str = "",
+        error: str = "",
+        conn=Depends(get_conn),
+    ) -> Any:
+        """Retour de Google : échange le code, stocke les jetons, revient à l'UI."""
+        if error:
+            return RedirectResponse(
+                f"/settings?youtube=error&message={quote(error)}", status_code=302
+            )
+        try:
+            info = publications.handle_callback(settings, conn, state=state, code=code)
+        except PehiError as exc:
+            log.warning("connexion YouTube refusée : %s", exc)
+            return RedirectResponse(
+                f"/settings?youtube=error&message={quote(str(exc))}", status_code=302
+            )
+        channel = str(info.get("channel_title") or "")
+        suffix = f"&channel={quote(channel)}" if channel else ""
+        return RedirectResponse(
+            f"/settings?youtube=connected{suffix}", status_code=302
+        )
+
+    @app.put("/api/settings/tiktok")
+    def update_tiktok(body: TiktokSettingsPatch, conn=Depends(get_conn)) -> dict:
+        """Enregistre le client TikTok. Le secret n'est jamais renvoyé."""
+        publications.save_tiktok_config(
+            settings,
+            conn,
+            client_key=body.client_key,
+            client_secret=body.client_secret,
+            clear_secret=body.clear_client_secret,
+        )
+        return {"tiktok": publications.describe_tiktok(settings, conn)}
+
+    @app.delete("/api/settings/tiktok")
+    def reset_tiktok(forget: bool = False, conn=Depends(get_conn)) -> dict:
+        """Déconnecte le compte ; `forget=true` oublie aussi le client TikTok."""
+        publications.disconnect_tiktok(conn, forget_config=forget)
+        return {"tiktok": publications.describe_tiktok(settings, conn)}
+
+    @app.get("/api/oauth/tiktok/start")
+    def tiktok_start(conn=Depends(get_conn)) -> dict:
+        """Renvoie l'URL de consentement TikTok (PKCE), l'interface y redirige."""
+        return {"url": publications.start_tiktok_auth(settings, conn)}
+
+    @app.get("/api/oauth/tiktok/callback")
+    def tiktok_callback(
+        state: str = "",
+        code: str = "",
+        error: str = "",
+        error_description: str = "",
+        conn=Depends(get_conn),
+    ) -> Any:
+        """Retour de TikTok : échange le code + PKCE, stocke les jetons."""
+        failure = error_description or error
+        if failure:
+            return RedirectResponse(
+                f"/settings?tiktok=error&message={quote(failure)}", status_code=302
+            )
+        try:
+            info = publications.handle_tiktok_callback(
+                settings, conn, state=state, code=code
+            )
+        except PehiError as exc:
+            log.warning("connexion TikTok refusée : %s", exc)
+            return RedirectResponse(
+                f"/settings?tiktok=error&message={quote(str(exc))}", status_code=302
+            )
+        account = str(info.get("display_name") or info.get("username") or "")
+        suffix = f"&channel={quote(account)}" if account else ""
+        return RedirectResponse(f"/settings?tiktok=connected{suffix}", status_code=302)
 
     @app.post("/api/settings/ai/test")
     def test_ai(
@@ -592,7 +714,7 @@ def create_app(
         )
         job = None
         if body.auto_render:
-            jobs.cancel_for_clip(conn, clip["id"])
+            jobs.cancel_for_clip(conn, clip["id"], kind="render")
             repo.update_clip(conn, clip["id"], status="queued")
             job = jobs.enqueue(
                 conn,
@@ -649,7 +771,7 @@ def create_app(
         clip = require_clip(conn, clip_id)
         if clip["status"] == "rendering":
             raise HTTPException(409, "ce clip est déjà en cours de rendu")
-        jobs.cancel_for_clip(conn, clip_id)
+        jobs.cancel_for_clip(conn, clip_id, kind="render")
         repo.update_clip(conn, clip_id, status="queued", error="")
         job = jobs.enqueue(
             conn,
@@ -684,6 +806,183 @@ def create_app(
         if not path.is_file():
             raise HTTPException(404, "aucune vignette")
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+    # ------------------------------------------------------------- publications
+    @app.get("/api/publications")
+    def list_publications(
+        clip_id: str = "",
+        project_id: str = "",
+        platform: str = "",
+        limit: int = 200,
+        conn=Depends(get_conn),
+    ) -> dict:
+        publications.mark_published(conn)
+        publications.mark_orphaned(conn)
+        # Rattrapage de l'ordonnanceur TikTok ; le worker fait de même.
+        publications.enqueue_due_tiktok(conn)
+        items = repo.list_publications(
+            conn, clip_id=clip_id, project_id=project_id, limit=limit
+        )
+        if platform:
+            items = [item for item in items if item.get("platform") == platform]
+        return {
+            "publications": [publication_out(item) for item in items],
+            "youtube": publications.describe(settings, conn),
+            "tiktok": publications.describe_tiktok(settings, conn),
+        }
+
+    @app.post("/api/publications", status_code=201)
+    def create_publication(
+        body: PublicationCreate, conn=Depends(get_conn)
+    ) -> dict:
+        """Crée la publication et met l'envoi en file (travail `publish`).
+
+        YouTube : envoi immédiat avec `publishAt`, la plateforme publie à l'heure.
+        TikTok : publication immédiate, ou ligne `scheduled` que le worker
+        déclenchera à l'échéance.
+        """
+        clip = require_clip(conn, body.clip_id)
+        if clip["status"] != "ready" or not Path(clip.get("output_path") or "").is_file():
+            raise HTTPException(409, "rendez le clip avant de le publier")
+        if body.platform == "tiktok":
+            account = publications.describe_tiktok(settings, conn)
+            label = "TikTok"
+        else:
+            account = publications.describe(settings, conn)
+            label = "YouTube"
+        if not account["configured"]:
+            raise HTTPException(
+                400, f"identifiants OAuth {label} absents — Réglages → Publication"
+            )
+        if not account["connected"]:
+            raise HTTPException(
+                400, f"compte {label} non connecté — Réglages → Publication"
+            )
+        if repo.has_active_publication(conn, clip["id"], body.platform):
+            raise HTTPException(
+                409, f"une publication {label} est déjà en attente pour ce clip"
+            )
+
+        publish_at = to_utc_iso(body.publish_at) if body.publish_at else ""
+        if body.platform == "tiktok":
+            # L'ordonnanceur local déclenche l'envoi à l'échéance : la ligne
+            # reste `scheduled` sans travail tant que l'heure n'est pas venue.
+            scheduled = body.mode == "schedule" and bool(publish_at)
+            publication = repo.create_publication(
+                conn,
+                clip_id=clip["id"],
+                platform="tiktok",
+                title=body.title,
+                description=body.description,
+                tags=body.tags,
+                privacy=body.privacy,
+                mode=body.mode,
+                delivery=body.delivery,
+                publish_at=publish_at,
+                status="scheduled" if scheduled else "queued",
+            )
+            job = None
+            if not scheduled:
+                job = publications.enqueue(
+                    conn,
+                    publication,
+                    project_id=clip["project_id"],
+                    clip_id=clip["id"],
+                )
+        else:
+            # YouTube n'accepte `publishAt` qu'en privé : la visibilité publique
+            # est appliquée automatiquement par la plateforme à l'heure prévue.
+            privacy = "public" if body.mode == "schedule" else body.privacy
+            publication = repo.create_publication(
+                conn,
+                clip_id=clip["id"],
+                platform="youtube",
+                title=body.title,
+                description=body.description,
+                tags=body.tags,
+                privacy=privacy,
+                mode=body.mode,
+                delivery="direct",
+                publish_at=publish_at,
+            )
+            job = publications.enqueue(
+                conn,
+                publication,
+                project_id=clip["project_id"],
+                clip_id=clip["id"],
+            )
+        return {
+            "publication": publication_out(
+                repo.get_publication(conn, publication["id"]) or publication
+            ),
+            "job": job,
+        }
+
+    @app.post("/api/publications/{publication_id}/retry")
+    def retry_publication(publication_id: str, conn=Depends(get_conn)) -> dict:
+        publication = repo.get_publication(conn, publication_id)
+        if publication is None:
+            raise HTTPException(404, "publication introuvable")
+        if publication["status"] != "failed":
+            raise HTTPException(409, "seule une publication en échec peut être relancée")
+        clip = require_clip(conn, publication["clip_id"])
+        if clip["status"] != "ready":
+            raise HTTPException(409, "le clip n'est plus rendu — relancez son rendu")
+        repo.update_publication(
+            conn,
+            publication_id,
+            status="queued",
+            error="",
+            video_id="",
+            video_url="",
+            uploaded_at="",
+        )
+        job = publications.enqueue(
+            conn,
+            publication,
+            project_id=clip["project_id"],
+            clip_id=clip["id"],
+        )
+        return {
+            "publication": publication_out(
+                repo.get_publication(conn, publication_id) or publication
+            ),
+            "job": job,
+        }
+
+    @app.delete("/api/publications/{publication_id}")
+    def cancel_publication(publication_id: str, conn=Depends(get_conn)) -> dict:
+        publication = repo.get_publication(conn, publication_id)
+        if publication is None:
+            raise HTTPException(404, "publication introuvable")
+        status = publication["status"]
+        platform = publication.get("platform") or "youtube"
+        if status in ("uploading", "processing"):
+            raise HTTPException(409, "envoi en cours — laissez-le terminer")
+        if status == "published":
+            where = "TikTok" if platform == "tiktok" else "YouTube Studio"
+            raise HTTPException(
+                409, f"la vidéo est déjà sur {where} — supprimez-la sur la plateforme"
+            )
+        if status == "uploaded":
+            raise HTTPException(
+                409, "le brouillon est déjà dans la boîte de réception TikTok"
+            )
+        if status == "scheduled" and platform == "youtube":
+            raise HTTPException(
+                409,
+                "la vidéo est déjà sur YouTube — supprimez-la dans YouTube Studio",
+            )
+        # Une publication TikTok `scheduled` n'est pas encore partie : annulable.
+        if status != "cancelled":
+            jobs.cancel_publication_jobs(conn, publication_id)
+            repo.update_publication(conn, publication_id, status="cancelled")
+        return {
+            "ok": True,
+            "publication": publication_out(
+                repo.get_publication(conn, publication_id) or publication
+            ),
+        }
 
     # ------------------------------------------------------------ build React
     dist = _root() / "web" / "dist"

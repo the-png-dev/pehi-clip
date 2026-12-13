@@ -5,16 +5,20 @@ import {
   Cpu,
   Database,
   Loader2,
+  Music2,
   RefreshCw,
   Sparkles,
   Subtitles,
   Terminal,
+  Youtube,
 } from "lucide-react";
-import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
+import { OAuthCard } from "../components/OAuthCard";
 import { ErrorBox, PageHeader } from "../components/PageHeader";
 import { Button } from "../components/ui/button";
+import { Card } from "../components/ui/card";
 import { Input } from "../components/ui/input";
 import { Skeleton } from "../components/ui/progress";
 import { Select } from "../components/ui/select";
@@ -29,35 +33,6 @@ function Row({ label, value }: { label: string; value: string }) {
         {value}
       </span>
     </div>
-  );
-}
-
-function Card({
-  icon,
-  title,
-  hint,
-  children,
-  className,
-}: {
-  icon: ReactNode;
-  title: string;
-  hint?: string;
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <section className={cn("panel p-5", className)}>
-      <div className="flex items-start gap-3">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-raised text-amber">
-          {icon}
-        </span>
-        <div>
-          <h2 className="text-[14px] font-medium text-text">{title}</h2>
-          {hint ? <p className="mt-0.5 text-[11px] leading-relaxed text-dim">{hint}</p> : null}
-        </div>
-      </div>
-      <div className="mt-4">{children}</div>
-    </section>
   );
 }
 
@@ -396,6 +371,33 @@ export default function SettingsPage() {
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
   const doctor = useQuery({ queryKey: ["doctor"], queryFn: () => api.doctor() });
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    const source = searchParams.get("youtube")
+      ? { platform: "YouTube", state: searchParams.get("youtube") }
+      : searchParams.get("tiktok")
+        ? { platform: "TikTok", state: searchParams.get("tiktok") }
+        : null;
+    if (!source) return;
+    const channel = searchParams.get("channel");
+    const message = searchParams.get("message");
+    setNotice(
+      source.state === "connected"
+        ? {
+            ok: true,
+            text: `Compte ${source.platform} connecté${channel ? ` — ${channel}` : ""}.`,
+          }
+        : { ok: false, text: message || `Connexion ${source.platform} interrompue.` },
+    );
+    const next = new URLSearchParams(searchParams);
+    next.delete("youtube");
+    next.delete("tiktok");
+    next.delete("message");
+    next.delete("channel");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const recheck = useMutation({
     mutationFn: () => api.doctor(true),
@@ -448,8 +450,54 @@ export default function SettingsPage() {
 
       {recheck.isError ? <ErrorBox message={(recheck.error as Error).message} /> : null}
 
+      {notice ? (
+        <p
+          className={cn(
+            "text-[12px] leading-relaxed",
+            notice.ok ? "text-mint" : "text-coral",
+          )}
+        >
+          {notice.text}
+        </p>
+      ) : null}
+
       <div className="grid gap-4 md:grid-cols-2">
         <AiConfigCard ai={data.ai} />
+
+        <OAuthCard
+          icon={<Youtube size={15} />}
+          title="Publication YouTube"
+          hint="Envoi et programmation via l'API YouTube Data v3 (OAuth Google)."
+          settings={data.publications.youtube}
+          idLabel="Identifiant client"
+          idPlaceholder="…apps.googleusercontent.com"
+          secretPlaceholder="GOCSPX-…"
+          redirectHint="À déclarer à l'identique dans Google Cloud Console → Identifiants → URI de redirection autorisés. Ajoutez aussi votre compte comme utilisateur de test tant que l'application n'est pas vérifiée."
+          note="Créez un projet sur console.cloud.google.com, activez « YouTube Data API v3 », puis un identifiant OAuth de type application Web avec l'URI ci-dessus. Le quota par défaut (10 000 unités/jour, 1 600 par envoi) limite à environ 6 publications par jour. En mode « test », Google expire le refresh token au bout de 7 jours : passez l'application en production pour éviter une reconnexion hebdomadaire."
+          onSave={(body) => api.updateYoutube(body)}
+          onReset={(forget) => api.resetYoutube(forget)}
+          onAuthUrl={api.youtubeAuthUrl}
+        />
+
+        <OAuthCard
+          icon={<Music2 size={15} />}
+          title="Publication TikTok"
+          hint="Login Kit + Content Posting API v2 (OAuth PKCE)."
+          settings={data.publications.tiktok}
+          idLabel="Client key"
+          idPlaceholder="aw…"
+          secretPlaceholder="Secret client TikTok"
+          redirectHint="À enregistrer dans TikTok for Developers → Login Kit → Redirect URI. TikTok exige en général une URL HTTPS : utilisez TIKTOK_REDIRECT_URI avec un tunnel (Cloudflare, ngrok…) si Pehi-Clip reste en local."
+          note="Ajoutez les produits « Login Kit » et « Content Posting API » à votre application TikTok, puis les scopes user.info.basic, video.upload et video.publish. Une application non auditée ne peut publier qu'en privé (SELF_ONLY) en mode direct ; le mode brouillon dépose la vidéo dans la boîte de réception TikTok, où vous finalisez la publication."
+          onSave={(body) =>
+            api.updateTiktok({
+              client_key: body.client_id,
+              client_secret: body.client_secret,
+            })
+          }
+          onReset={(forget) => api.resetTiktok(forget)}
+          onAuthUrl={api.tiktokAuthUrl}
+        />
 
         <Card
           icon={<Subtitles size={15} />}

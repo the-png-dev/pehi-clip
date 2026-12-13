@@ -21,6 +21,17 @@ def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def to_utc_iso(value: datetime) -> str:
+    """Normalise une date pour la base et l'API YouTube (UTC, sans microseconde).
+
+    Une date naïve est considérée comme UTC : l'interface envoie toujours de
+    l'ISO avec fuseau (`toISOString`).
+    """
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).replace(microsecond=0).isoformat()
+
+
 def fmt_timecode(seconds: float) -> str:
     """`00:12:35` (ou `00:12:35.200` si `millis`)."""
     seconds = max(0.0, float(seconds))

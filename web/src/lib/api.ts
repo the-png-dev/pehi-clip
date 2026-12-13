@@ -121,7 +121,7 @@ export interface Clip {
 
 export interface Job {
   id: string;
-  kind: "analyze" | "render";
+  kind: "analyze" | "render" | "publish";
   project_id: string;
   clip_id: string;
   status: "queued" | "running" | "done" | "failed" | "cancelled";
@@ -133,6 +133,72 @@ export interface Job {
   started_at: string;
   finished_at: string;
 }
+
+export type PublicationStatus =
+  | "queued"
+  | "uploading"
+  | "processing"
+  | "uploaded"
+  | "scheduled"
+  | "published"
+  | "failed"
+  | "cancelled";
+
+export type PublicationPlatform = "youtube" | "tiktok";
+
+export interface Publication {
+  id: string;
+  clip_id: string;
+  clip_title: string;
+  project_id: string;
+  project_title: string;
+  platform: PublicationPlatform;
+  title: string;
+  description: string;
+  tags: string[];
+  privacy: "public" | "unlisted" | "private" | "friends" | string;
+  mode: "now" | "schedule" | string;
+  delivery: "direct" | "draft" | string;
+  publish_at: string;
+  status: PublicationStatus;
+  video_id: string;
+  video_url: string;
+  channel: string;
+  error: string;
+  created_at: string;
+  updated_at: string;
+  uploaded_at: string;
+}
+
+export interface PublicationCreate {
+  clip_id: string;
+  platform?: PublicationPlatform;
+  title: string;
+  description?: string;
+  tags?: string[];
+  mode: "now" | "schedule";
+  publish_at?: string | null;
+  privacy?: "public" | "unlisted" | "private" | "friends";
+  delivery?: "direct" | "draft";
+}
+
+export interface OAuthSettings {
+  configured: boolean;
+  client_id: string;
+  client_secret_set: boolean;
+  client_secret_hint: string;
+  connected: boolean;
+  account: string;
+  account_id: string;
+  redirect_uri: string;
+  source: "database" | "environnement";
+  channel?: string;
+  channel_id?: string;
+  account_username?: string;
+}
+
+export type YoutubeSettings = OAuthSettings;
+export type TiktokSettings = OAuthSettings;
 
 export interface Stats {
   projects: number;
@@ -208,6 +274,7 @@ export interface AiPatch {
 
 export interface AppSettings {
   ai: AiSettings;
+  publications: { youtube: YoutubeSettings; tiktok: TiktokSettings };
   whisper: {
     model: string;
     device: string;
@@ -299,4 +366,58 @@ export const api = {
       body: JSON.stringify(body ?? {}),
     }),
   doctor: (force = false) => request<DoctorPayload>(`/api/doctor${force ? "?force=true" : ""}`),
+  publications: (params: { clip_id?: string; project_id?: string; platform?: PublicationPlatform; limit?: number } = {}) => {
+    const search = new URLSearchParams();
+    if (params.clip_id) search.set("clip_id", params.clip_id);
+    if (params.project_id) search.set("project_id", params.project_id);
+    if (params.platform) search.set("platform", params.platform);
+    if (params.limit) search.set("limit", String(params.limit));
+    const query = search.size ? `?${search.toString()}` : "";
+    return request<{
+      publications: Publication[];
+      youtube: YoutubeSettings;
+      tiktok: TiktokSettings;
+    }>(`/api/publications${query}`);
+  },
+  createPublication: (body: PublicationCreate) =>
+    request<{ publication: Publication; job: Job | null }>("/api/publications", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  retryPublication: (id: string) =>
+    request<{ publication: Publication; job: Job }>(`/api/publications/${id}/retry`, {
+      method: "POST",
+    }),
+  cancelPublication: (id: string) =>
+    request<{ ok: boolean; publication: Publication }>(`/api/publications/${id}`, {
+      method: "DELETE",
+    }),
+  updateYoutube: (body: {
+    client_id: string;
+    client_secret?: string | null;
+    clear_client_secret?: boolean;
+  }) =>
+    request<{ youtube: YoutubeSettings }>("/api/settings/youtube", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  resetYoutube: (forget = false) =>
+    request<{ youtube: YoutubeSettings }>(`/api/settings/youtube?forget=${forget}`, {
+      method: "DELETE",
+    }),
+  youtubeAuthUrl: () => request<{ url: string }>("/api/oauth/youtube/start"),
+  updateTiktok: (body: {
+    client_key: string;
+    client_secret?: string | null;
+    clear_client_secret?: boolean;
+  }) =>
+    request<{ tiktok: TiktokSettings }>("/api/settings/tiktok", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  resetTiktok: (forget = false) =>
+    request<{ tiktok: TiktokSettings }>(`/api/settings/tiktok?forget=${forget}`, {
+      method: "DELETE",
+    }),
+  tiktokAuthUrl: () => request<{ url: string }>("/api/oauth/tiktok/start"),
 };

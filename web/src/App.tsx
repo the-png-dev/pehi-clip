@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { LayoutGrid, Plus, Settings2 } from "lucide-react";
+import { CalendarClock, LayoutGrid, Plus, Settings2 } from "lucide-react";
 import { Link, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { api } from "./lib/api";
@@ -8,12 +8,14 @@ import Dashboard from "./pages/Dashboard";
 import Editor from "./pages/Editor";
 import NewProject from "./pages/NewProject";
 import ProjectPage from "./pages/Project";
+import PublicationsPage from "./pages/Publications";
 import SettingsPage from "./pages/Settings";
 import { buttonVariants } from "./components/ui/button";
 
 const NAV = [
   { to: "/", label: "Tableau de bord", icon: LayoutGrid, end: true },
   { to: "/new", label: "Nouveau projet", icon: Plus, end: false },
+  { to: "/publications", label: "Publications", icon: CalendarClock, end: false },
   { to: "/settings", label: "Réglages", icon: Settings2, end: false },
 ];
 
@@ -151,6 +153,7 @@ export default function App() {
         <Route path="new" element={<NewProject />} />
         <Route path="p/:projectId" element={<ProjectPage />} />
         <Route path="p/:projectId/clip/:clipId" element={<Editor />} />
+        <Route path="publications" element={<PublicationsPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFound />} />
       </Route>
