@@ -21,11 +21,6 @@ from ..util import clamp, normalize_text
 
 log = logging.getLogger("pehi.select")
 
-CONNECTORS = (
-    "et", "mais", "donc", "car", "parce", "puisque", "alors", "du coup", "par contre",
-    "cependant", "pourtant", "ensuite", "enfin", "bref", "voilà",
-)
-
 # Une phrase qui commence par un de ces marqueurs conclut généralement celle
 # qui précède. Si elle est collée à la citation, on l'inclut : c'est souvent la
 # chute de l'anecdote (« … les formations. Donc si tu attends… »).
@@ -92,11 +87,29 @@ def _tokens(segments: list[Segment]) -> list[Token]:
 
 
 def _needs_space(previous: str, raw: str) -> bool:
+    """Espacement du texte lisible : la ponctuation reste collée au mot."""
     if not previous:
         return False
-    if raw[:1] in "'’.,;:!?%)]}»":
+    if raw[:1] in "'’.,;:!?%)]}»-":
         return False
     if previous[-1:] in "'’(-[{«":
+        return False
+    return True
+
+
+def _norm_needs_space(previous: str, raw: str) -> bool:
+    """Espacement du texte normalisé.
+
+    `normalize_text` transforme la virgule de « 6,69 » en espace et garde le
+    trait d'union de « peut-être ». On reproduit donc un espace devant la
+    ponctuation qui devient un séparateur, mais pas devant une apostrophe ou
+    un trait d'union, pour que la citation du modèle se retrouve exactement.
+    """
+    if not previous:
+        return False
+    if raw[:1] in "'’-":
+        return False
+    if previous[-1:] in "'’-":
         return False
     return True
 
@@ -111,7 +124,7 @@ def _joined_tokens(tokens: list[Token]) -> tuple[str, list[int]]:
         if not normalized:
             previous = token.raw
             continue
-        if chunks and _needs_space(previous, token.raw):
+        if chunks and chunks[-1] != " " and _norm_needs_space(previous, token.raw):
             chunks.append(" ")
             mapping.append(-1)
         chunks.append(normalized)
@@ -382,7 +395,12 @@ def resolve_candidate(
     # Marges contextuelles, sans empiéter sur les mots voisins.
     start = tokens[first].start - settings.clip_margin_before_s
     if first > 0:
-        start = max(start, tokens[first - 1].end + 0.05)
+        # La marge ne doit jamais rogner le premier mot, même quand Whisper
+        # colle le début du segment à la fin du précédent.
+        start = min(
+            tokens[first].start,
+            max(start, tokens[first - 1].end + 0.05),
+        )
     start = max(0.0, start)
 
     end = tokens[last].end + settings.clip_margin_after_s
@@ -454,30 +472,35 @@ def extend_moment(
     hard_max = max(8.0, settings.clip_hard_max_s)
     if base is not None:
         first, last = base
-        before_span = _locate_near(
-            tokens, add_before, around=tokens[first].start
-        ) if add_before.strip() else None
-        if (
-            before_span is not None
-            and before_span[1] < first
-            and tokens[first].start - tokens[before_span[1]].end <= COMPLETENESS_GAP_S
-            and tokens[last].end - tokens[before_span[0]].start > hard_max
-        ):
+        new_first, new_last = first, last
+        if add_before.strip():
+            before_span = _locate_near(tokens, add_before, around=tokens[first].start)
+            if (
+                before_span is not None
+                and before_span[1] < first
+                and tokens[first].start - tokens[before_span[1]].end
+                <= COMPLETENESS_GAP_S
+            ):
+                new_first = _walk_start(tokens, before_span[0])
+        if add_after.strip():
+            after_span = _locate_near(tokens, add_after, around=tokens[last].end)
+            if (
+                after_span is not None
+                and after_span[0] > last
+                and tokens[after_span[0]].start - tokens[last].end
+                <= COMPLETENESS_GAP_S
+            ):
+                new_last = _walk_end(
+                    tokens, after_span[1], tokens[new_first].start + hard_max
+                )
+                if new_last is None:
+                    log.warning(
+                        "ajout après refusé : la séquence complète dépasse le plafond"
+                    )
+                    return None
+        if tokens[new_last].end - tokens[new_first].start > hard_max:
             log.warning(
-                "ajout avant refusé : la séquence complète dépasse le plafond"
-            )
-            return None
-        after_span = _locate_near(
-            tokens, add_after, around=tokens[last].end
-        ) if add_after.strip() else None
-        if (
-            after_span is not None
-            and after_span[0] > last
-            and tokens[after_span[0]].start - tokens[last].end <= COMPLETENESS_GAP_S
-            and tokens[after_span[1]].end - tokens[first].start > hard_max
-        ):
-            log.warning(
-                "ajout après refusé : la séquence complète dépasse le plafond"
+                "ajout refusé : la séquence complète dépasse le plafond"
             )
             return None
     candidate = MomentCandidate(

@@ -203,11 +203,15 @@ def _global_pass(
     # passages importants.
     target = min(settings.max_moments, len(candidates))
     if len(selected) < target:
+        covered = {moment.window_index for moment in selected}
         for moment in sorted(candidates, key=lambda item: item.score, reverse=True):
             if id(moment) in chosen:
                 continue
+            if moment.window_index >= 0 and moment.window_index in covered:
+                continue
             selected.append(moment)
             chosen.add(id(moment))
+            covered.add(moment.window_index)
             if len(selected) >= target:
                 break
     return selected or candidates

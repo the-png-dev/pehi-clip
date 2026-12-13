@@ -19,8 +19,9 @@ choisit les passages, ajuste les coupes, lance le rendu.
 
 - Import **fichier** ou **lien** (yt-dlp), métadonnées ffprobe, audio 16 kHz.
 - Transcription locale **faster-whisper** avec horodatage mot par mot et cache.
-- Analyse **DeepSeek via OpenCode Go** en deux passes (blocs chevauchants, puis
-  classement global), avec citations verbatim vérifiées.
+- Analyse **DeepSeek via OpenCode Go** en trois temps (blocs chevauchants,
+  vérification de complétude, classement global), avec citations verbatim
+  vérifiées et séquences non tronquées.
 - Scoring pondéré sur six critères, calculé côté serveur.
 - Coupes **ancrées au mot et à la phrase**, séquences complètes, marges contextuelles, durée contrôlée.
 - Montage ffmpeg : 9:16 / 1:1 / 16:9 / 4:5, recadrage visage (OpenCV), fond flou
@@ -259,13 +260,16 @@ uv run pytest                 # suite complète, dont trois rendus MP4 réels
 cd web && npm run build       # typecheck + build
 ```
 
-Les tests couvrent : localisation des citations, durée et marges, déduplication,
-fenêtrage, parsing tolérant des réponses du modèle, contrat OpenCode Go, ASS,
-placement des mots, import (sans déplacement du fichier), cycle des jobs,
-pipeline worker complet (transcription simulée), échec de rendu non fatal, API et
-streaming Range, cadrage (visage stable, détections incohérentes, crop mobile
-sans virgule dans l'expression ffmpeg), et trois rendus verticaux vérifiés à
-ffprobe.
+Les tests couvrent : localisation des citations, ancrage au mot et à la phrase,
+débuts/fins coupés par Whisper, chute « Donc… », contexte avant/après, refus
+d'une séquence trop longue, fusion des bornes, passe de complétude, top-up de la
+passe globale, fenêtre d'analyse en échec non fatale, durée et marges,
+déduplication, fenêtrage, parsing tolérant des réponses du modèle, contrat
+OpenCode Go, ASS, placement des mots, import (sans déplacement du fichier),
+cycle des jobs, pipeline worker complet (transcription simulée), échec de rendu
+non fatal, API et streaming Range, cadrage (visage stable, détections
+incohérentes, crop mobile sans virgule dans l'expression ffmpeg), et trois
+rendus verticaux vérifiés à ffprobe.
 
 ## Mesures sur cette machine (M1, 8 cœurs, 16 Go)
 
@@ -273,7 +277,7 @@ ffprobe.
 |---|---|
 | Whisper `small` int8, VAD, mots horodatés | 53 s d'audio en **11,1 s** (~4,8× temps réel) |
 | Chargement du modèle déjà en cache | 1,5 s |
-| Analyse DeepSeek (1 fenêtre + sélection) | ~10 s, 1 requête |
+| Analyse DeepSeek (1 fenêtre + sélection + complétude) | ~15-20 s, 2 requêtes |
 | Rendu 1080×1920 d'un clip de 28 s (veryfast, fond flou) | **11,7 s** |
 | Poids du modèle Whisper sur disque | 464 Mo |
 
