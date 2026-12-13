@@ -19,6 +19,7 @@ import { ErrorBox, PageHeader } from "../components/PageHeader";
 import { PublishPanel } from "../components/PublishPanel";
 import { ScoreRing } from "../components/ScoreRing";
 import { StatusPill } from "../components/StatusPill";
+import { SubtitleEditor } from "../components/SubtitleEditor";
 import { SubtitlePreview } from "../components/SubtitlePreview";
 import { TrimBar } from "../components/TrimBar";
 import { Button, buttonVariants } from "../components/ui/button";
@@ -29,6 +30,7 @@ import { Segmented } from "../components/ui/segmented";
 import { Select } from "../components/ui/select";
 import { Stepper } from "../components/ui/stepper";
 import { Switch } from "../components/ui/switch";
+import { useI18n } from "../i18n";
 import {
   api,
   type AppSettings,
@@ -59,37 +61,9 @@ interface Draft {
   progressBar: boolean;
 }
 
-const STEPS = [
-  { id: "montage", label: "Montage" },
-  { id: "subtitles", label: "Sous-titres" },
-  { id: "overlay", label: "Habillage" },
-  { id: "render", label: "Rendu" },
-  { id: "publish", label: "Publier" },
-] as const;
+const STEP_IDS = ["montage", "subtitles", "overlay", "render", "publish"] as const;
 
-type StepId = (typeof STEPS)[number]["id"];
-
-const ANIMATIONS: Record<string, string> = {
-  none: "Fixe",
-  pop: "Pop",
-  bounce: "Rebond",
-  zoom: "Zoom",
-  shake: "Shake",
-  karaoke: "Karaoké",
-};
-
-const HIGHLIGHTS: Record<string, string> = {
-  color: "Couleur",
-  halo: "Halo",
-  underline: "Souligné",
-  none: "Aucun",
-};
-
-const POSITIONS: Record<string, string> = {
-  bottom: "Bas",
-  middle: "Milieu",
-  top: "Haut",
-};
+type StepId = (typeof STEP_IDS)[number];
 
 const SIZE_FACTORS = { compact: 0.88, standard: 1, large: 1.14 } as const;
 type SizeTier = keyof typeof SIZE_FACTORS;
@@ -110,7 +84,7 @@ const ACCENTS = [
 const FALLBACK_PRESET: SubtitlePreset = {
   id: "impact",
   label: "Impact",
-  description: "Capitales, mot actif ambre",
+  description: "",
   animation: "pop",
   highlight: "color",
   position: "bottom",
@@ -122,12 +96,6 @@ const FALLBACK_PRESET: SubtitlePreset = {
   emphasis: false,
   colors: { primary: "#FFFFFF", active: "#FFC24B", outline: "#08080A", halo: "#FFC24B" },
   palette: [],
-};
-
-const REFRAMES: Record<string, string> = {
-  auto: "Auto — suit le visage",
-  center: "Centré — crop fixe",
-  blur: "Fond flou — image entière",
 };
 
 function presetFor(settings: AppSettings, id: string): SubtitlePreset {
@@ -253,6 +221,7 @@ function StepHeader({ title, hint }: { title: string; hint: string }) {
 }
 
 export default function Editor() {
+  const { t } = useI18n();
   const { projectId = "", clipId = "" } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -290,13 +259,14 @@ export default function Editor() {
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["clip", clipId] });
+    void queryClient.invalidateQueries({ queryKey: ["clip-subtitles", clipId] });
     void queryClient.invalidateQueries({ queryKey: ["project", projectId] });
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
   };
 
   const save = useMutation({
     mutationFn: (draft: Draft) => {
-      if (!settings.data) throw new Error("réglages non chargés");
+      if (!settings.data) throw new Error(t("editor.error.settings"));
       return api.patchClip(clipId, payload(draft, settings.data));
     },
     onSuccess: () => {
@@ -307,7 +277,7 @@ export default function Editor() {
 
   const render = useMutation({
     mutationFn: async (draft: Draft) => {
-      if (!settings.data) throw new Error("réglages non chargés");
+      if (!settings.data) throw new Error(t("editor.error.settings"));
       await api.patchClip(clipId, payload(draft, settings.data));
       return api.renderClip(clipId);
     },
@@ -338,7 +308,7 @@ export default function Editor() {
   }
 
   if (query.isError || !query.data) {
-    return <ErrorBox message={(query.error as Error)?.message ?? "Clip introuvable"} />;
+    return <ErrorBox message={(query.error as Error)?.message ?? t("editor.error.notFound")} />;
   }
 
   const data = query.data;
@@ -378,9 +348,24 @@ export default function Editor() {
     JSON.stringify(payload(draft, settings.data)) !==
       JSON.stringify(payload(fromClip(clip, settings.data), settings.data));
   const moment = data.moments.find((item) => item.id === clip.moment_id);
-  const stepIndex = STEPS.findIndex((item) => item.id === step);
+  const stepIndex = STEP_IDS.findIndex((item) => item === step);
   const goTo = (position: number) =>
-    setStep(STEPS[Math.max(0, Math.min(STEPS.length - 1, position))].id);
+    setStep(STEP_IDS[Math.max(0, Math.min(STEP_IDS.length - 1, position))]);
+  const stepLabel = (id: StepId) => t(`editor.steps.${id}`);
+  const presetLabel = (item: SubtitlePreset) => {
+    const key = `preset.${item.id}.label`;
+    const value = t(key);
+    return value === key ? item.label : value;
+  };
+  const presetDescription = (item: SubtitlePreset) => {
+    const key = `preset.${item.id}.description`;
+    const value = t(key);
+    return value === key ? item.description : value;
+  };
+  const reframeOptions = (settings.data.reframes ?? ["auto", "center", "blur"]).map((value) => ({
+    value,
+    label: t(`editor.reframe.${value}`),
+  }));
 
   const playSegment = () => {
     const video = videoRef.current;
@@ -399,8 +384,8 @@ export default function Editor() {
           <ArrowLeft size={12} /> {project.title}
         </Link>
         <PageHeader
-          eyebrow="Éditeur de clip"
-          title={draft.title || "Clip sans titre"}
+          eyebrow={t("editor.eyebrow")}
+          title={draft.title || t("editor.untitled")}
           subtitle={
             <span className="mono-num flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-dim">
               <span>
@@ -422,7 +407,7 @@ export default function Editor() {
                   download
                   className={buttonVariants({ variant: "secondary", size: "sm" })}
                 >
-                  <Download size={13} /> Télécharger
+                  <Download size={13} /> {t("editor.download")}
                 </a>
               ) : null}
               <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(true)}>
@@ -477,7 +462,7 @@ export default function Editor() {
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-ink/70 backdrop-blur-sm">
                       <Loader2 size={22} className="animate-spin text-amber" />
                       <p className="text-[12px] text-text">
-                        {activeJob?.stage || "Rendu du clip"}
+                        {activeJob?.stage || t("editor.renderStage")}
                       </p>
                       <div className="w-52">
                         <Progress value={activeJob?.progress ?? 0.1} />
@@ -489,12 +474,15 @@ export default function Editor() {
             </div>
             <div className="flex flex-wrap items-center gap-3 border-t border-line-soft px-4 py-3">
               <Button size="sm" variant="secondary" onClick={playSegment} disabled={ready}>
-                <Play size={13} /> Lire l'extrait
+                <Play size={13} /> {t("editor.play")}
               </Button>
               <span className="mono-num text-[10.5px] text-dim">
                 {ready
-                  ? "Aperçu du rendu MP4"
-                  : `Source limitée à ${clock(draft.start)} – ${clock(draft.end)}`}
+                  ? t("editor.player.ready")
+                  : t("editor.player.sourceLimited", {
+                      start: clock(draft.start),
+                      end: clock(draft.end),
+                    })}
               </span>
             </div>
           </div>
@@ -502,18 +490,14 @@ export default function Editor() {
           <div className="panel p-5">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="eyebrow">Sous-titres générés</p>
-                <p className="mt-1 text-[11px] text-dim">
-                  Mot par mot, brûlés au rendu. La correction manuelle viendra après le MVP.
-                </p>
+                <p className="eyebrow">{t("editor.subtitles.title")}</p>
+                <p className="mt-1 text-[11px] text-dim">{t("editor.subtitles.hint")}</p>
               </div>
               <span className="mono-num text-[11px] text-dim">{subtitles.length}</span>
             </div>
             <div className="mt-4 max-h-44 space-y-1.5 overflow-y-auto pr-2">
               {subtitles.length === 0 ? (
-                <p className="text-[11px] text-dim">
-                  Les sous-titres apparaîtront après le premier rendu.
-                </p>
+                <p className="text-[11px] text-dim">{t("editor.subtitles.empty")}</p>
               ) : (
                 subtitles.map((line, index) => (
                   <div
@@ -535,26 +519,26 @@ export default function Editor() {
           <div className="panel flex flex-col overflow-hidden lg:h-[calc(100dvh-3rem)] lg:min-h-[520px]">
             <div className="border-b border-line-soft px-4 pb-3.5 pt-4">
               <div className="flex items-center justify-between gap-3">
-                <p className="eyebrow">Réglages du clip</p>
+                <p className="eyebrow">{t("editor.settings")}</p>
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
                     onClick={() => goTo(stepIndex - 1)}
                     disabled={stepIndex === 0}
-                    aria-label="Étape précédente"
+                    aria-label={t("editor.stepPrev")}
                     className="grid h-6 w-6 place-items-center rounded-full text-dim transition-colors hover:text-text disabled:opacity-30 disabled:hover:text-dim"
                   >
                     <ChevronLeft size={13} />
                   </button>
                   <span className="mono-num px-1 text-[9.5px] text-dim">
                     {String(stepIndex + 1).padStart(2, "0")} /{" "}
-                    {String(STEPS.length).padStart(2, "0")}
+                    {String(STEP_IDS.length).padStart(2, "0")}
                   </span>
                   <button
                     type="button"
                     onClick={() => goTo(stepIndex + 1)}
-                    disabled={stepIndex === STEPS.length - 1}
-                    aria-label="Étape suivante"
+                    disabled={stepIndex === STEP_IDS.length - 1}
+                    aria-label={t("editor.stepNext")}
                     className="grid h-6 w-6 place-items-center rounded-full text-dim transition-colors hover:text-text disabled:opacity-30 disabled:hover:text-dim"
                   >
                     <ChevronRight size={13} />
@@ -563,11 +547,11 @@ export default function Editor() {
               </div>
               <Stepper
                 className="mt-3"
-                steps={STEPS.map((item) => ({
-                  id: item.id,
-                  label: item.label,
+                steps={STEP_IDS.map((id) => ({
+                  id,
+                  label: stepLabel(id),
                   badge:
-                    item.id === "render" ? (
+                    id === "render" ? (
                       rendering ? (
                         <span className="animate-pulse-soft h-1.5 w-1.5 rounded-full bg-amber" />
                       ) : ready ? (
@@ -577,7 +561,7 @@ export default function Editor() {
                 }))}
                 value={step}
                 onChange={(id) => setStep(id as StepId)}
-                label="Étapes du clip"
+                label={t("editor.stepsLabel")}
               />
             </div>
 
@@ -587,17 +571,19 @@ export default function Editor() {
             >
               <StepPanel id="montage" active={step === "montage"}>
                 <StepHeader
-                  title="Montage"
-                  hint="Points de coupe, titre et cadrage. Tout s'applique au prochain rendu."
+                  title={t("editor.montage.title")}
+                  hint={t("editor.montage.hint")}
                 />
 
                 <div>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-[12.5px] font-medium text-text/90">
-                      Points de coupe
+                      {t("editor.cutPoints")}
                     </span>
                     <span className="mono-num text-[10px] text-dim">
-                      max {settings.data.clip_max_s.toFixed(0)} s
+                      {t("editor.maxDuration", {
+                        n: settings.data.clip_max_s.toFixed(0),
+                      })}
                     </span>
                   </div>
                   <div className="mt-3">
@@ -612,13 +598,15 @@ export default function Editor() {
                   {tooShort || tooLong ? (
                     <p className="mt-2 text-[11px] leading-relaxed text-coral">
                       {tooShort
-                        ? "Le clip doit durer au moins une seconde."
-                        : `Le clip dépasse la durée maximale de ${settings.data.clip_max_s.toFixed(0)} s.`}
+                        ? t("editor.tooShort")
+                        : t("editor.tooLong", {
+                            n: settings.data.clip_max_s.toFixed(0),
+                          })}
                     </p>
                   ) : null}
                 </div>
 
-                <Field label="Titre du clip">
+                <Field label={t("editor.clipTitle")}>
                   <Input
                     value={draft.title}
                     onChange={(event) => {
@@ -631,7 +619,9 @@ export default function Editor() {
                 </Field>
 
                 <div className="space-y-2">
-                  <span className="text-[12.5px] font-medium text-text/90">Format</span>
+                  <span className="text-[12.5px] font-medium text-text/90">
+                    {t("editor.format")}
+                  </span>
                   <Segmented
                     value={draft.aspect}
                     onChange={(value) => update({ aspect: value })}
@@ -645,15 +635,14 @@ export default function Editor() {
                 </div>
 
                 <div className="space-y-2">
-                  <span className="text-[12.5px] font-medium text-text/90">Cadrage</span>
+                  <span className="text-[12.5px] font-medium text-text/90">
+                    {t("editor.reframe.label")}
+                  </span>
                   <Select
                     value={draft.reframe}
                     onValueChange={(value) => update({ reframe: value })}
-                    options={Object.entries(REFRAMES).map(([value, label]) => ({
-                      value,
-                      label,
-                    }))}
-                    ariaLabel="Mode de cadrage"
+                    options={reframeOptions}
+                    ariaLabel={t("editor.reframe.label")}
                   />
                 </div>
 
@@ -661,7 +650,7 @@ export default function Editor() {
                   <div className="rounded-xl border border-line-soft bg-ink/40 p-3.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="eyebrow">Passage d'origine</p>
+                        <p className="eyebrow">{t("editor.sourceMoment")}</p>
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           <CategoryBadge category={moment.category} />
                           <span className="mono-num text-[9.5px] text-dim">
@@ -672,7 +661,9 @@ export default function Editor() {
                       <ScoreRing score={moment.score} size={38} stroke={3} />
                     </div>
                     <p className="mt-3 line-clamp-5 text-[12px] leading-relaxed text-muted">
-                      « {moment.quote} »
+                      {t("quote.open")}
+              {moment.quote}
+              {t("quote.close")}
                     </p>
                     {moment.justification ? (
                       <p className="mt-2 line-clamp-3 text-[10.5px] leading-relaxed text-dim">
@@ -685,8 +676,8 @@ export default function Editor() {
 
               <StepPanel id="subtitles" active={step === "subtitles"}>
                 <StepHeader
-                  title="Sous-titres dynamiques"
-                  hint="Le mot prononcé prend vie : pop, halo, karaoké. Le style est gravé au rendu."
+                  title={t("editor.subtitlesStep.title")}
+                  hint={t("editor.subtitlesStep.hint")}
                 />
 
                 <SubtitlePreview
@@ -720,10 +711,10 @@ export default function Editor() {
                         aria-pressed={selected}
                       >
                         <span className="block truncate text-[11px] font-medium text-text">
-                          {item.label}
+                          {presetLabel(item)}
                         </span>
                         <span className="mt-0.5 block truncate text-[9px] text-dim">
-                          {item.description}
+                          {presetDescription(item)}
                         </span>
                         <span className="mt-1.5 flex gap-1">
                           <i
@@ -742,34 +733,38 @@ export default function Editor() {
 
                 <div className="space-y-3.5">
                   <div className="space-y-2">
-                    <span className="text-[12.5px] font-medium text-text/90">Animation</span>
+                    <span className="text-[12.5px] font-medium text-text/90">
+                      {t("editor.animation.label")}
+                    </span>
                     <Segmented
                       value={draft.animation}
                       onChange={(value) => update({ animation: value })}
                       columns={3}
                       options={(settings.data.subtitle_animations ?? []).map((value) => ({
                         value,
-                        label: ANIMATIONS[value] ?? value,
-                      }))}
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <span className="text-[12.5px] font-medium text-text/90">Surlignage</span>
-                    <Segmented
-                      value={draft.highlight}
-                      onChange={(value) => update({ highlight: value })}
-                      columns={2}
-                      options={(settings.data.subtitle_highlights ?? []).map((value) => ({
-                        value,
-                        label: HIGHLIGHTS[value] ?? value,
+                        label: t(`editor.animation.${value}`),
                       }))}
                     />
                   </div>
 
                   <div className="space-y-2">
                     <span className="text-[12.5px] font-medium text-text/90">
-                      Position à l'écran
+                      {t("editor.highlight.label")}
+                    </span>
+                    <Segmented
+                      value={draft.highlight}
+                      onChange={(value) => update({ highlight: value })}
+                      columns={2}
+                      options={(settings.data.subtitle_highlights ?? []).map((value) => ({
+                        value,
+                        label: t(`editor.highlight.${value}`),
+                      }))}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="text-[12.5px] font-medium text-text/90">
+                      {t("editor.position.label")}
                     </span>
                     <Segmented
                       value={draft.position}
@@ -777,14 +772,14 @@ export default function Editor() {
                       columns={3}
                       options={(settings.data.subtitle_positions ?? []).map((value) => ({
                         value,
-                        label: POSITIONS[value] ?? value,
+                        label: t(`editor.position.${value}`),
                       }))}
                     />
                   </div>
 
                   <div className="space-y-2">
                     <span className="text-[12.5px] font-medium text-text/90">
-                      Mots par ligne
+                      {t("editor.wordsPerLine")}
                     </span>
                     <Segmented
                       value={String(draft.maxWords)}
@@ -798,22 +793,24 @@ export default function Editor() {
                   </div>
 
                   <div className="space-y-2">
-                    <span className="text-[12.5px] font-medium text-text/90">Taille</span>
+                    <span className="text-[12.5px] font-medium text-text/90">
+                      {t("editor.size.label")}
+                    </span>
                     <Segmented
                       value={draft.sizeTier}
                       onChange={(value) => update({ sizeTier: value as SizeTier })}
                       columns={3}
                       options={[
-                        { value: "compact", label: "Compact" },
-                        { value: "standard", label: "Standard" },
-                        { value: "large", label: "Large" },
+                        { value: "compact", label: t("editor.size.compact") },
+                        { value: "standard", label: t("editor.size.standard") },
+                        { value: "large", label: t("editor.size.large") },
                       ]}
                     />
                   </div>
 
                   <div className="space-y-2">
                     <span className="text-[12.5px] font-medium text-text/90">
-                      Teinte d'accent
+                      {t("editor.accent.label")}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
                       {ACCENTS.map((color) => (
@@ -821,7 +818,7 @@ export default function Editor() {
                           key={color}
                           type="button"
                           onClick={() => update({ accent: color })}
-                          aria-label={`Couleur ${color}`}
+                          aria-label={t("editor.accent.colorAria", { color })}
                           aria-pressed={draft.accent.toLowerCase() === color.toLowerCase()}
                           className={cn(
                             "h-6 w-6 rounded-full border transition-transform hover:scale-110",
@@ -834,13 +831,13 @@ export default function Editor() {
                       ))}
                       <label className="relative ml-auto flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-ink/50 px-2 text-[10px] text-dim transition-colors hover:text-muted">
                         <Palette size={12} />
-                        Perso
+                        {t("editor.accent.custom")}
                         <input
                           type="color"
                           value={draft.accent}
                           onChange={(event) => update({ accent: event.target.value })}
                           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                          aria-label="Couleur personnalisée"
+                          aria-label={t("editor.accent.customAria")}
                         />
                       </label>
                     </div>
@@ -850,25 +847,26 @@ export default function Editor() {
                     <Switch
                       checked={draft.uppercase}
                       onCheckedChange={(checked) => update({ uppercase: checked })}
-                      label="Majuscules"
+                      label={t("editor.uppercase")}
                     />
                     <Switch
                       checked={draft.emphasis}
                       onCheckedChange={(checked) => update({ emphasis: checked })}
-                      label="Mots forts"
+                      label={t("editor.emphasis")}
                     />
                   </div>
                   <p className="text-[10px] leading-relaxed text-dim">
-                    « Mots forts » agrandit les mots déjà insistants (capitales, nombres,
-                    ponctuation). Le karaoké ignore les couleurs alternées du preset.
+                    {t("editor.emphasisHint")}
                   </p>
                 </div>
+
+                <SubtitleEditor clipId={clipId} disabled={rendering} />
               </StepPanel>
 
               <StepPanel id="overlay" active={step === "overlay"}>
                 <StepHeader
-                  title="Habillage"
-                  hint="Accroche, signature et repère de progression. Appliqués au prochain rendu."
+                  title={t("editor.overlay.title")}
+                  hint={t("editor.overlay.hint")}
                 />
 
                 <div className="relative h-28 overflow-hidden rounded-xl border border-line bg-ink">
@@ -881,7 +879,7 @@ export default function Editor() {
                     }}
                   />
                   <span className="absolute left-2.5 top-2 rounded-full border border-white/10 bg-black/35 px-2 py-0.5 text-[8.5px] font-semibold uppercase tracking-[0.16em] text-white/55 backdrop-blur">
-                    Aperçu
+                    {t("editor.overlay.preview")}
                   </span>
                   {draft.hook ? (
                     <span
@@ -894,7 +892,7 @@ export default function Editor() {
                     </span>
                   ) : (
                     <span className="absolute inset-x-5 top-9 text-center text-[10px] text-white/25">
-                      L'accroche s'affiche 4 s
+                      {t("editor.overlay.hookEmpty")}
                     </span>
                   )}
                   {draft.watermark ? (
@@ -910,11 +908,10 @@ export default function Editor() {
                   ) : null}
                 </div>
                 <p className="-mt-1 text-[10px] leading-relaxed text-dim">
-                  L'accroche passe en haut, sauf si les sous-titres occupent déjà le haut :
-                  elle descend alors en bas. La signature reste en bas à droite.
+                  {t("editor.overlay.note")}
                 </p>
 
-                <Field label="Accroche affichée" hint="4 s en haut">
+                <Field label={t("editor.overlay.hookField")} hint={t("editor.overlay.hookHint")}>
                   <Input
                     value={draft.hook}
                     placeholder={draft.title}
@@ -922,10 +919,10 @@ export default function Editor() {
                   />
                 </Field>
 
-                <Field label="Watermark" hint="optionnel">
+                <Field label={t("editor.overlay.watermark")} hint={t("common.optional")}>
                   <Input
                     value={draft.watermark}
-                    placeholder="@toncompte"
+                    placeholder={t("editor.overlay.watermarkPlaceholder")}
                     onChange={(event) => update({ watermark: event.target.value })}
                   />
                 </Field>
@@ -933,14 +930,14 @@ export default function Editor() {
                 <Switch
                   checked={draft.progressBar}
                   onCheckedChange={(checked) => update({ progressBar: checked })}
-                  label="Barre de progression"
+                  label={t("editor.overlay.progressBar")}
                 />
               </StepPanel>
 
               <StepPanel id="render" active={step === "render"}>
                 <StepHeader
-                  title="Rendu"
-                  hint="H.264 + AAC · 1080p · faststart. Le bouton « Rendre » applique les réglages puis lance ffmpeg."
+                  title={t("editor.render.title")}
+                  hint={t("editor.render.hint")}
                 />
 
                 <div className="rounded-xl border border-line-soft bg-ink/40 p-3.5">
@@ -955,17 +952,18 @@ export default function Editor() {
                     <div className="mt-3 space-y-2">
                       <Progress value={activeJob?.progress ?? 0.08} />
                       <p className="text-[10.5px] leading-relaxed text-dim">
-                        {activeJob?.message || activeJob?.stage || "Préparation du rendu…"}
+                        {activeJob?.message ||
+                          activeJob?.stage ||
+                          t("editor.render.preparing")}
                       </p>
                     </div>
                   ) : ready ? (
                     <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
-                      Rendu {relativeDate(clip.rendered_at)}
+                      {t("editor.render.done", { date: relativeDate(clip.rendered_at) })}
                     </p>
                   ) : (
                     <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
-                      Aucun rendu pour l'instant : les réglages seront appliqués au
-                      lancement.
+                      {t("editor.render.none")}
                     </p>
                   )}
                 </div>
@@ -978,30 +976,26 @@ export default function Editor() {
                     download
                     className={cn(buttonVariants({ variant: "secondary" }), "w-full")}
                   >
-                    <Download size={14} /> Télécharger le MP4
+                    <Download size={14} /> {t("editor.render.download")}
                   </a>
                 ) : null}
 
-                <p className="text-[10px] leading-relaxed text-dim">
-                  Le rendu relit la source, applique les sous-titres ASS et l'habillage, puis
-                  réécrit un MP4 léger. Le clip précédent est conservé jusqu'au succès.
-                </p>
+                <p className="text-[10px] leading-relaxed text-dim">{t("editor.render.note")}</p>
               </StepPanel>
 
               <StepPanel id="publish" active={step === "publish"}>
                 <StepHeader
-                  title="Publier"
-                  hint="YouTube et TikTok, envoi immédiat ou programmé."
+                  title={t("editor.publish.title")}
+                  hint={t("editor.publish.hint")}
                 />
 
                 {ready ? (
                   <PublishPanel clip={clip} embedded />
                 ) : (
                   <div className="rounded-xl border border-dashed border-line bg-ink/30 p-5 text-center">
-                    <p className="text-[12px] text-muted">Le clip n'est pas encore rendu.</p>
+                    <p className="text-[12px] text-muted">{t("editor.publish.notReady")}</p>
                     <p className="mt-1 text-[10.5px] leading-relaxed text-dim">
-                      Lance le rendu depuis le pied de l'inspecteur pour activer la
-                      publication.
+                      {t("editor.publish.notReadyHint")}
                     </p>
                   </div>
                 )}
@@ -1012,8 +1006,10 @@ export default function Editor() {
               {tooShort || tooLong ? (
                 <p className="mb-2 text-[10.5px] leading-relaxed text-coral">
                   {tooShort
-                    ? "Le clip doit durer au moins une seconde."
-                    : `Durée maximale dépassée (${duration(settings.data.clip_max_s)}).`}
+                    ? t("editor.tooShort")
+                    : t("editor.tooLongFooter", {
+                        duration: duration(settings.data.clip_max_s),
+                      })}
                 </p>
               ) : null}
               <div className="flex items-center gap-2">
@@ -1028,15 +1024,19 @@ export default function Editor() {
                   ) : (
                     <Wand2 size={14} />
                   )}
-                  {rendering ? "Rendu en cours…" : ready ? "Rendre à nouveau" : "Rendre le clip"}
+                  {rendering
+                    ? t("editor.render.busy")
+                    : ready
+                      ? t("editor.render.again")
+                      : t("editor.render.submit")}
                 </Button>
                 <Button
                   variant="secondary"
                   className="w-11 px-0"
                   onClick={() => save.mutate(draft)}
                   disabled={save.isPending || !dirty}
-                  aria-label="Enregistrer les réglages"
-                  title="Enregistrer les réglages"
+                  aria-label={t("editor.render.saveAria")}
+                  title={t("editor.render.saveAria")}
                 >
                   {save.isPending ? (
                     <Loader2 size={14} className="animate-spin" />
@@ -1058,10 +1058,10 @@ export default function Editor() {
                   )}
                 />
                 {dirty
-                  ? "Modifications non rendues"
+                  ? t("editor.status.dirty")
                   : saved
-                    ? "Réglages enregistrés"
-                    : "Réglages à jour"}
+                    ? t("editor.status.saved")
+                    : t("editor.status.clean")}
               </p>
             </div>
           </div>
@@ -1071,16 +1071,16 @@ export default function Editor() {
       <Dialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title="Supprimer ce clip ?"
-        description="Le MP4, le poster et les sous-titres seront retirés. Le passage d'origine reste dans le projet."
+        title={t("editor.delete.title")}
+        description={t("editor.delete.body")}
       >
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
-            Annuler
+            {t("common.cancel")}
           </Button>
           <Button variant="danger" onClick={() => remove.mutate()} disabled={remove.isPending}>
             {remove.isPending ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-            Supprimer
+            {t("common.delete")}
           </Button>
         </div>
       </Dialog>

@@ -1,3 +1,5 @@
+import { getLocale, translate } from "../i18n/core";
+
 export type ProjectStatus = "queued" | "processing" | "ready" | "failed";
 
 export interface Project {
@@ -229,6 +231,26 @@ export interface ClipPayload {
   job: Job | null;
 }
 
+export interface ClipSubtitleLine {
+  start: number;
+  end: number;
+  text: string;
+  source_text: string;
+  edited: boolean;
+}
+
+export interface ClipSubtitleEdit {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface ClipSubtitlesPayload {
+  lines: ClipSubtitleLine[];
+  edits: ClipSubtitleEdit[];
+  edited: boolean;
+}
+
 export interface TranscriptPayload {
   total: number;
   segments: {
@@ -305,18 +327,25 @@ export interface DoctorPayload {
 const BASE = "";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, {
-    headers: init?.body instanceof FormData ? undefined : { "Content-Type": "application/json" },
-    ...init,
-  });
+  const headers = new Headers(init?.headers);
+  if (!(init?.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
+  headers.set("Accept-Language", getLocale());
+  const response = await fetch(`${BASE}${path}`, { ...init, headers });
   if (!response.ok) {
-    let detail = `Erreur ${response.status}`;
+    let detail = translate("common.error", { status: response.status });
     try {
       const data = await response.json();
       if (typeof data?.detail === "string") detail = data.detail;
-      else if (Array.isArray(data?.detail)) detail = "Données invalides";
+      else if (Array.isArray(data?.detail)) {
+        const messages = data.detail
+          .map((item: { msg?: string }) => item?.msg)
+          .filter((msg: unknown): msg is string => typeof msg === "string");
+        detail = messages.length ? messages.join(" · ") : translate("common.invalidData");
+      }
     } catch {
-      /* réponse non JSON */
+      /* non-JSON response */
     }
     throw new Error(detail);
   }
@@ -347,6 +376,15 @@ export const api = {
   renderClip: (id: string) =>
     request<{ clip: Clip; job: Job }>(`/api/clips/${id}/render`, { method: "POST" }),
   deleteClip: (id: string) => request<{ ok: boolean }>(`/api/clips/${id}`, { method: "DELETE" }),
+  clipSubtitles: (id: string) =>
+    request<ClipSubtitlesPayload>(`/api/clips/${id}/subtitles`),
+  saveClipSubtitles: (id: string, edits: ClipSubtitleEdit[]) =>
+    request<ClipSubtitlesPayload>(`/api/clips/${id}/subtitles`, {
+      method: "PUT",
+      body: JSON.stringify({ edits }),
+    }),
+  resetClipSubtitles: (id: string) =>
+    request<ClipSubtitlesPayload>(`/api/clips/${id}/subtitles`, { method: "DELETE" }),
   settings: () => request<AppSettings>("/api/settings"),
   updateAi: (body: AiPatch) =>
     request<{ ai: AiSettings; effective: { provider: string; model: string; base_url: string } }>(
