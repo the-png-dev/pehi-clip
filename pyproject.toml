@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "pehi-clip"
 version = "0.1.0"
-description = "Pehi-Clip — transformer des vidéos longues en clips courts, avec compréhension du contenu"
+description = "Pehi-Clip — turn long videos into short clips by understanding what is said"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
@@ -33,8 +33,14 @@ dev = ["pytest>=8.2", "ruff>=0.6"]
 [project.scripts]
 pehi = "pehi.cli:main"
 
+# `make wheel` compile l'interface puis la copie ici. `artifacts` l'embarque
+# (wheel + sdist) sans faire échouer les installations quand elle est absente.
 [tool.hatch.build.targets.wheel]
 packages = ["src/pehi"]
+artifacts = ["src/pehi/web/**"]
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["src/pehi/web/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

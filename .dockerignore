@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+.pytest_cache
+.ruff_cache
+.zcode
+data
+docs
+tests
+web/node_modules
+web/dist
+**/__pycache__
+**/*.pyc
+.env
+.DS_Store
+dist

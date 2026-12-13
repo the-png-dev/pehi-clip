@@ -8,6 +8,9 @@ data/
 !data/.gitkeep
 web/node_modules/
 web/dist/
+# Interface copiée dans le paquet le temps de construire le wheel.
+src/pehi/web/
+dist/
 .DS_Store
 
 .zcode/
