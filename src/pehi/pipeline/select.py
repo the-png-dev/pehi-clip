@@ -52,6 +52,9 @@ PAUSE_S = 1.2
 MAX_LOOKBACK_S = 20.0
 MAX_LOOKAHEAD_S = 20.0
 CONTEXT_GAP_S = 5.0
+# La passe de complétude peut proposer une phrase un peu plus loin (le modèle
+# n'a recopié que la chute) : on remplit alors tout l'intervalle.
+COMPLETENESS_GAP_S = 20.0
 
 
 @dataclass(frozen=True)
@@ -255,7 +258,11 @@ def _closing_end(tokens: list[Token], index: int, ceiling: float) -> int:
 
 
 def _context_start(
-    tokens: list[Token], text: str, quote_first: int
+    tokens: list[Token],
+    text: str,
+    quote_first: int,
+    *,
+    max_gap: float = CONTEXT_GAP_S,
 ) -> int | None:
     if not text.strip():
         return None
@@ -265,13 +272,18 @@ def _context_start(
     first, last = span
     if last >= quote_first:
         return None
-    if tokens[quote_first].start - tokens[last].end > CONTEXT_GAP_S:
+    if tokens[quote_first].start - tokens[last].end > max_gap:
         return None
     return _walk_start(tokens, first)
 
 
 def _context_end(
-    tokens: list[Token], text: str, quote_last: int, ceiling: float
+    tokens: list[Token],
+    text: str,
+    quote_last: int,
+    ceiling: float,
+    *,
+    max_gap: float = CONTEXT_GAP_S,
 ) -> int | None:
     if not text.strip():
         return None
@@ -281,7 +293,7 @@ def _context_end(
     first, last = span
     if first <= quote_last:
         return None
-    if tokens[first].start - tokens[quote_last].end > CONTEXT_GAP_S:
+    if tokens[first].start - tokens[quote_last].end > max_gap:
         return None
     return _walk_end(tokens, last, ceiling)
 
@@ -290,6 +302,8 @@ def resolve_candidate(
     candidate: MomentCandidate,
     segments: list[Segment],
     settings: Settings,
+    *,
+    context_gap_s: float = CONTEXT_GAP_S,
 ) -> ResolvedMoment | None:
     if not segments:
         return None
@@ -325,13 +339,17 @@ def resolve_candidate(
 
     # Le modèle a explicitement signalé le contexte nécessaire : on l'inclut
     # s'il est adjacent et si la séquence complète reste dans le budget.
-    before = _context_start(tokens, candidate.context_before, first)
+    before = _context_start(
+        tokens, candidate.context_before, first, max_gap=context_gap_s
+    )
     if before is not None and before < first:
         if tokens[last].end - tokens[before].start <= hard_max:
             first = before
         else:
             log.info("contexte avant ignoré : séquence complète trop longue")
-    after = _context_end(tokens, candidate.context_after, last, ceiling)
+    after = _context_end(
+        tokens, candidate.context_after, last, ceiling, max_gap=context_gap_s
+    )
     if after is not None and after > last:
         if tokens[after].end - tokens[first].start <= hard_max:
             last = after
@@ -431,6 +449,37 @@ def extend_moment(
     source = (moment.text or moment.quote).strip()
     if not source:
         return None
+    tokens = _tokens(segments)
+    base = _locate_near(tokens, source, around=moment.start_time)
+    hard_max = max(8.0, settings.clip_hard_max_s)
+    if base is not None:
+        first, last = base
+        before_span = _locate_near(
+            tokens, add_before, around=tokens[first].start
+        ) if add_before.strip() else None
+        if (
+            before_span is not None
+            and before_span[1] < first
+            and tokens[first].start - tokens[before_span[1]].end <= COMPLETENESS_GAP_S
+            and tokens[last].end - tokens[before_span[0]].start > hard_max
+        ):
+            log.warning(
+                "ajout avant refusé : la séquence complète dépasse le plafond"
+            )
+            return None
+        after_span = _locate_near(
+            tokens, add_after, around=tokens[last].end
+        ) if add_after.strip() else None
+        if (
+            after_span is not None
+            and after_span[0] > last
+            and tokens[after_span[0]].start - tokens[last].end <= COMPLETENESS_GAP_S
+            and tokens[after_span[1]].end - tokens[first].start > hard_max
+        ):
+            log.warning(
+                "ajout après refusé : la séquence complète dépasse le plafond"
+            )
+            return None
     candidate = MomentCandidate(
         title=moment.title or "Passage",
         description=moment.description,
@@ -444,7 +493,9 @@ def extend_moment(
         start_hint=moment.start_time,
         end_hint=moment.end_time,
     )
-    resolved = resolve_candidate(candidate, segments, settings)
+    resolved = resolve_candidate(
+        candidate, segments, settings, context_gap_s=COMPLETENESS_GAP_S
+    )
     if resolved is None:
         return None
     resolved.title = moment.title

@@ -44,6 +44,12 @@ def test_health_et_settings(client) -> None:
     settings = client.get("/api/settings").json()
     assert "9:16" in settings["aspects"]
     assert "impact" in settings["subtitle_presets"]
+    assert "karaoke" in settings["subtitle_animations"]
+    assert "halo" in settings["subtitle_highlights"]
+    assert "middle" in settings["subtitle_positions"]
+    preset_ids = {item["id"] for item in settings["subtitle_presets_detail"]}
+    assert {"impact", "hormozi", "karaoke", "neon", "vivid"} <= preset_ids
+    assert all(item["label"] and item["description"] for item in settings["subtitle_presets_detail"])
 
 
 def test_import_cree_un_projet_et_un_travail(project) -> None:

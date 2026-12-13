@@ -140,11 +140,15 @@ def candidate(settings: Settings, conn, overrides: dict[str, Any]) -> AiConfig:
     """Configuration proposée par le formulaire, sans l'enregistrer."""
     stored = load(conn) or {}
     provider = str(overrides.get("provider") or stored.get("provider") or settings.ai_provider)
+    same_provider = bool(stored) and provider == stored.get("provider")
 
     def pick(field: str, fallback: str) -> str:
-        if overrides.get(field) is not None:
-            return str(overrides.get(field) or "")
-        if stored:
+        value = overrides.get(field)
+        # Un champ vide dans le formulaire n'est pas une valeur : on retombe
+        # sur la configuration enregistrée (même fournisseur) ou le défaut.
+        if value is not None and str(value).strip():
+            return str(value).strip()
+        if same_provider:
             return str(stored.get(field) or "")
         return fallback
 

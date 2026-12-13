@@ -384,6 +384,9 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
       <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
         Une configuration enregistrée ici remplace celle du .env. Elle est lue au
         début de chaque analyse : pas besoin de redémarrer le serveur.
+        {provider?.id === "opencode-go"
+          ? " OpenCode Go facture les tokens de raisonnement : le client les désactive (reasoning_effort: none)."
+          : ""}
       </p>
     </Card>
   );
@@ -425,7 +428,7 @@ export default function SettingsPage() {
       <PageHeader
         eyebrow="Réglages"
         title="Ce qui fait tourner le studio."
-        subtitle="Tout est local, sauf l'analyse sémantique. Les clés ne sont jamais écrites dans le code : elles viennent du fichier .env."
+        subtitle="Tout est local, sauf l'analyse sémantique. Les clés restent sur la machine : .env ou stockage local, jamais dans le code."
         actions={
           <Button
             variant="secondary"
@@ -478,7 +481,14 @@ export default function SettingsPage() {
         >
           <Row label="Formats" value={data.aspects.join(" · ")} />
           <Row label="Durée" value={`${data.clip_min_s} – ${data.clip_max_s} s`} />
-          <Row label="Sous-titres" value={data.subtitle_presets.join(" · ")} />
+          <Row
+            label="Sous-titres"
+            value={
+              data.subtitle_presets_detail?.length
+                ? data.subtitle_presets_detail.map((preset) => preset.label).join(" · ")
+                : data.subtitle_presets.join(" · ")
+            }
+          />
           <Row label="Police" value={data.defaults.font} />
           <Row label="Passages max" value={String(data.max_moments)} />
           <p className="mt-3 text-[10.5px] leading-relaxed text-dim">

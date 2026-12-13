@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from pehi.pipeline.subtitles import ass_time, build_ass, group_words, join_tokens, words_for_range
+import re
+
+from pehi.pipeline.subtitles import (
+    ass_time,
+    build_ass,
+    group_words,
+    join_tokens,
+    preset_catalog,
+    resolve_style,
+    words_for_range,
+)
 from pehi.pipeline.transcribe import clean_stutters
 
 
@@ -92,3 +102,114 @@ def test_ass_echappe_les_accolades_et_les_caracteres_speciaux() -> None:
     assert "{toi}" not in text
     assert "(TOI)" in text
     assert "(BRUT)" in text
+
+
+def _words(*tokens: str) -> list[dict]:
+    return [
+        {"w": token, "start": index * 0.4, "end": index * 0.4 + 0.32}
+        for index, token in enumerate(tokens)
+    ]
+
+
+def test_catalogue_presets_complet() -> None:
+    catalog = preset_catalog()
+    ids = [item["id"] for item in catalog]
+    assert ids[:3] == ["impact", "clean", "punch"]
+    assert {"hormozi", "karaoke", "neon", "bounce", "cinema", "vivid"} <= set(ids)
+    assert all(item["label"] and item["description"] for item in catalog)
+    assert all(item["colors"]["active"] for item in catalog)
+
+
+def test_surcharges_invalides_retombent_sur_le_preset() -> None:
+    style = resolve_style(
+        "clean",
+        {"size": "grand", "animation": "explosion", "active": "rouge", "max_words": -4},
+    )
+    assert style["size"] == 60
+    assert style["animation"] == "zoom"
+    assert style["active"] == "#9BE7C4"
+    assert style["max_words"] == 1
+    assert resolve_style("inexistant")["active"] == "#FFC24B"
+
+
+def test_karaoke_utilise_le_remplissage_natif() -> None:
+    text, _ = build_ass(
+        _words("le", "diplôme", "ne", "garantit", "rien"),
+        duration=4.0,
+        output_w=1080,
+        output_h=1920,
+        preset="karaoke",
+        progress_bar=False,
+    )
+    assert "Style: Karaoke" in text
+    assert "\\kf" in text
+    assert "Karaoke,,0,0,0" in text
+
+
+def test_animations_et_halo_du_mot_actif() -> None:
+    text, _ = build_ass(
+        _words("ça", "change", "tout"),
+        duration=2.0,
+        output_w=1080,
+        output_h=1920,
+        preset="hormozi",
+        progress_bar=False,
+    )
+    assert "\\bord14" in text
+    assert "\\3c" in text
+
+    bounce, _ = build_ass(
+        _words("ça", "change", "tout"),
+        duration=2.0,
+        output_w=1080,
+        output_h=1920,
+        preset="bounce",
+        progress_bar=False,
+    )
+    assert "\\t(0,90" in bounce
+
+    zoom, _ = build_ass(
+        _words("ça", "change", "tout"),
+        duration=2.0,
+        output_w=1080,
+        output_h=1920,
+        preset="neon",
+        progress_bar=False,
+    )
+    assert "\\alpha&H78&" in zoom
+
+
+def test_position_et_surcharges_bornees() -> None:
+    text, _ = build_ass(
+        _words(*"un deux trois quatre cinq six sept huit".split()),
+        duration=4.0,
+        output_w=1080,
+        output_h=1920,
+        preset="impact",
+        style_overrides={
+            "position": "middle",
+            "size": 9999,
+            "animation": "inconnu",
+            "max_words": 99,
+        },
+        progress_bar=False,
+    )
+    base = next(line for line in text.splitlines() if line.startswith("Style: Base"))
+    fields = base.split(",")
+    assert fields[2] == "150"
+    assert fields[18] == "5"
+    assert fields[21] == "0"
+    assert "\\t(0,110" in text  # animation inconnue -> pop
+
+
+def test_palette_alterne_les_couleurs() -> None:
+    text, _ = build_ass(
+        _words(*"un deux trois quatre cinq six".split()),
+        duration=4.0,
+        output_w=1080,
+        output_h=1920,
+        preset="vivid",
+        progress_bar=False,
+    )
+    colors = set(re.findall(r"\\c(&H[0-9A-F]{8})&", text))
+    assert len(colors) >= 3

@@ -82,6 +82,7 @@ export interface SubtitlePreset {
   bold: boolean;
   max_words: number;
   size: number;
+  emphasis: boolean;
   colors: { primary: string; active: string; outline: string; halo: string };
   palette: string[];
 }

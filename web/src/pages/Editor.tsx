@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Download,
   Loader2,
+  Palette,
   Play,
   Save,
   Trash2,
@@ -15,6 +16,7 @@ import { CategoryBadge } from "../components/CategoryBadge";
 import { ErrorBox, PageHeader } from "../components/PageHeader";
 import { ScoreRing } from "../components/ScoreRing";
 import { StatusPill } from "../components/StatusPill";
+import { SubtitlePreview } from "../components/SubtitlePreview";
 import { TrimBar } from "../components/TrimBar";
 import { Button, buttonVariants } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
@@ -23,7 +25,13 @@ import { Progress, Skeleton } from "../components/ui/progress";
 import { Segmented } from "../components/ui/segmented";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
-import { api, type Clip, type ClipPayload } from "../lib/api";
+import {
+  api,
+  type AppSettings,
+  type Clip,
+  type ClipPayload,
+  type SubtitlePreset,
+} from "../lib/api";
 import { cn } from "../lib/cn";
 import { clock, duration } from "../lib/format";
 
@@ -34,15 +42,71 @@ interface Draft {
   aspect: string;
   reframe: string;
   preset: string;
+  animation: string;
+  highlight: string;
+  position: string;
+  accent: string;
+  sizeTier: SizeTier;
+  maxWords: number;
+  uppercase: boolean;
+  emphasis: boolean;
   hook: string;
   watermark: string;
   progressBar: boolean;
 }
 
-const PRESETS: Record<string, string> = {
-  impact: "Impact — capitales, mot actif ambre",
-  clean: "Net — bas de casse, vert d'eau",
-  punch: "Punch — 2 mots, rouge corail",
+const ANIMATIONS: Record<string, string> = {
+  none: "Fixe",
+  pop: "Pop",
+  bounce: "Rebond",
+  zoom: "Zoom",
+  shake: "Shake",
+  karaoke: "Karaoké",
+};
+
+const HIGHLIGHTS: Record<string, string> = {
+  color: "Couleur",
+  halo: "Halo",
+  underline: "Souligné",
+  none: "Aucun",
+};
+
+const POSITIONS: Record<string, string> = {
+  bottom: "Bas",
+  middle: "Milieu",
+  top: "Haut",
+};
+
+const SIZE_FACTORS = { compact: 0.88, standard: 1, large: 1.14 } as const;
+type SizeTier = keyof typeof SIZE_FACTORS;
+
+const ACCENTS = [
+  "#FFC24B",
+  "#FFE24B",
+  "#7BE0C1",
+  "#5EC8FF",
+  "#38F2FF",
+  "#FF6B4A",
+  "#FF5DA2",
+  "#C7F464",
+  "#B892FF",
+  "#FFFFFF",
+];
+
+const FALLBACK_PRESET: SubtitlePreset = {
+  id: "impact",
+  label: "Impact",
+  description: "Capitales, mot actif ambre",
+  animation: "pop",
+  highlight: "color",
+  position: "bottom",
+  uppercase: true,
+  bold: true,
+  max_words: 3,
+  size: 74,
+  emphasis: false,
+  colors: { primary: "#FFFFFF", active: "#FFC24B", outline: "#08080A", halo: "#FFC24B" },
+  palette: [],
 };
 
 const REFRAMES: Record<string, string> = {
@@ -51,21 +115,61 @@ const REFRAMES: Record<string, string> = {
   blur: "Fond flou — image entière",
 };
 
-function fromClip(clip: Clip): Draft {
+function presetFor(settings: AppSettings, id: string): SubtitlePreset {
+  const list = settings.subtitle_presets_detail ?? [];
+  return (
+    list.find((item) => item.id === id) ??
+    list.find((item) => item.id === "impact") ??
+    list[0] ??
+    FALLBACK_PRESET
+  );
+}
+
+function nearestSizeTier(ratio: number): SizeTier {
+  const entries = Object.entries(SIZE_FACTORS) as [SizeTier, number][];
+  return entries.reduce((best, entry) =>
+    Math.abs(entry[1] - ratio) < Math.abs(best[1] - ratio) ? entry : best,
+  )[0];
+}
+
+function sizeFor(settings: AppSettings, draft: Draft): number {
+  return Math.round(presetFor(settings, draft.preset).size * SIZE_FACTORS[draft.sizeTier]);
+}
+
+function haloFor(preset: SubtitlePreset, accent: string): string {
+  return preset.colors.halo.toLowerCase() === preset.colors.active.toLowerCase()
+    ? accent
+    : preset.colors.halo;
+}
+
+function fromClip(clip: Clip, settings: AppSettings): Draft {
+  const preset = presetFor(settings, clip.style.subtitle_preset ?? "impact");
+  const overrides = clip.style.subtitle_style ?? {};
+  const size = Number(overrides.size ?? preset.size);
   return {
     title: clip.title,
     start: clip.start_time,
     end: clip.end_time,
     aspect: clip.aspect,
     reframe: clip.reframe,
-    preset: clip.style.subtitle_preset ?? "impact",
+    preset: preset.id,
+    animation: String(overrides.animation ?? preset.animation),
+    highlight: String(overrides.highlight ?? preset.highlight),
+    position: String(overrides.position ?? preset.position),
+    accent: String(overrides.active ?? preset.colors.active),
+    sizeTier: nearestSizeTier(size / Math.max(1, preset.size)),
+    maxWords: Number(overrides.max_words ?? preset.max_words),
+    uppercase: Boolean(overrides.uppercase ?? preset.uppercase),
+    emphasis: Boolean(overrides.emphasis ?? preset.emphasis),
     hook: clip.style.hook ?? clip.title,
     watermark: clip.style.watermark ?? "",
     progressBar: clip.style.progress_bar ?? true,
   };
 }
 
-function payload(draft: Draft) {
+function payload(draft: Draft, settings: AppSettings) {
+  const preset = presetFor(settings, draft.preset);
+  const halo = haloFor(preset, draft.accent);
   return {
     title: draft.title,
     start_time: draft.start,
@@ -77,6 +181,18 @@ function payload(draft: Draft) {
       hook: draft.hook,
       watermark: draft.watermark,
       progress_bar: draft.progressBar,
+      subtitle_style: {
+        animation: draft.animation,
+        highlight: draft.highlight,
+        position: draft.position,
+        active: draft.accent,
+        halo,
+        size: sizeFor(settings, draft),
+        max_words: draft.maxWords,
+        max_chars: Math.max(10, Math.min(54, Math.round(draft.maxWords * 9))),
+        uppercase: draft.uppercase,
+        emphasis: draft.emphasis,
+      },
     },
   };
 }
@@ -105,11 +221,11 @@ export default function Editor() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
 
   useEffect(() => {
-    if (query.data && state?.clipId !== clipId) {
-      setState({ clipId, draft: fromClip(query.data.clip) });
+    if (query.data && settings.data && state?.clipId !== clipId) {
+      setState({ clipId, draft: fromClip(query.data.clip, settings.data) });
       setSaved(false);
     }
-  }, [query.data, clipId, state?.clipId]);
+  }, [query.data, settings.data, clipId, state?.clipId]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["clip", clipId] });
@@ -118,7 +234,10 @@ export default function Editor() {
   };
 
   const save = useMutation({
-    mutationFn: (draft: Draft) => api.patchClip(clipId, payload(draft)),
+    mutationFn: (draft: Draft) => {
+      if (!settings.data) throw new Error("réglages non chargés");
+      return api.patchClip(clipId, payload(draft, settings.data));
+    },
     onSuccess: () => {
       setSaved(true);
       invalidate();
@@ -127,7 +246,8 @@ export default function Editor() {
 
   const render = useMutation({
     mutationFn: async (draft: Draft) => {
-      await api.patchClip(clipId, payload(draft));
+      if (!settings.data) throw new Error("réglages non chargés");
+      await api.patchClip(clipId, payload(draft, settings.data));
       return api.renderClip(clipId);
     },
     onSuccess: () => {
@@ -162,11 +282,27 @@ export default function Editor() {
 
   const data = query.data;
   const { clip, project, subtitles } = data;
-  const draft = state?.draft ?? fromClip(clip);
+  const draft = state?.draft ?? fromClip(clip, settings.data);
+  const preset = presetFor(settings.data, draft.preset);
   const update = (patch: Partial<Draft>) =>
     setState((previous) =>
       previous ? { ...previous, draft: { ...previous.draft, ...patch } } : previous,
     );
+
+  const choosePreset = (id: string) => {
+    const next = presetFor(settings.data, id);
+    update({
+      preset: next.id,
+      animation: next.animation,
+      highlight: next.highlight,
+      position: next.position,
+      accent: next.colors.active,
+      sizeTier: "standard",
+      maxWords: next.max_words,
+      uppercase: next.uppercase,
+      emphasis: next.emphasis,
+    });
+  };
 
   const activeJob =
     data.job && data.job.clip_id === clipId && (data.job.status === "running" || data.job.status === "queued")
@@ -175,9 +311,11 @@ export default function Editor() {
   const rendering = clip.status === "rendering" || clip.status === "queued";
   const ready = clip.status === "ready" && Boolean(clip.output_url);
   const tooShort = draft.end - draft.start < 1;
-  const tooLong = draft.end - draft.start > (settings.data?.clip_max_s ?? 90) + 5;
+  const tooLong = draft.end - draft.start > (settings.data.clip_max_s ?? 90) + 5;
   const dirty =
-    state !== null && JSON.stringify(payload(draft)) !== JSON.stringify(payload(fromClip(clip)));
+    state !== null &&
+    JSON.stringify(payload(draft, settings.data)) !==
+      JSON.stringify(payload(fromClip(clip, settings.data), settings.data));
   const moment = data.moments.find((item) => item.id === clip.moment_id);
 
   const playSegment = () => {
@@ -364,21 +502,200 @@ export default function Editor() {
           <div className="panel p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="eyebrow">Réglages du montage</p>
-                <p className="mt-1 text-[11px] text-dim">
-                  Appliqués au prochain rendu.
+                <p className="eyebrow">Sous-titres dynamiques</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-dim">
+                  Le mot prononcé prend vie : pop, halo, karaoké. Le style est gravé au rendu.
                 </p>
               </div>
               {moment ? <ScoreRing score={moment.score} size={46} stroke={3} /> : null}
             </div>
 
-            <div className="mt-5 space-y-4">
-              <Field label="Titre / accroche">
+            <SubtitlePreview
+              className="mt-4 h-44 w-full"
+              animation={draft.animation}
+              highlight={draft.highlight}
+              position={draft.position}
+              uppercase={draft.uppercase}
+              size={sizeFor(settings.data, draft)}
+              primary={preset.colors.primary}
+              active={draft.accent}
+              halo={haloFor(preset, draft.accent)}
+              outline={preset.colors.outline}
+              bold={preset.bold}
+            />
+
+            <div className="mt-4 grid grid-cols-3 gap-1.5">
+              {(settings.data.subtitle_presets_detail ?? []).map((item) => {
+                const selected = item.id === draft.preset;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => choosePreset(item.id)}
+                    className={cn(
+                      "rounded-lg border px-2 py-2 text-left transition-colors",
+                      selected
+                        ? "border-amber/50 bg-amber-soft"
+                        : "border-line bg-ink/40 hover:border-[#3a3a44] hover:bg-raised/60",
+                    )}
+                    aria-pressed={selected}
+                  >
+                    <span className="block truncate text-[11px] font-medium text-text">
+                      {item.label}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[9px] text-dim">
+                      {item.description}
+                    </span>
+                    <span className="mt-1.5 flex gap-1">
+                      <i
+                        className="h-1.5 w-4 rounded-full"
+                        style={{ background: item.colors.primary }}
+                      />
+                      <i
+                        className="h-1.5 w-4 rounded-full"
+                        style={{ background: item.colors.active }}
+                      />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-5 space-y-3.5">
+              <div className="space-y-2">
+                <span className="text-[12.5px] font-medium text-text/90">Animation</span>
+                <Segmented
+                  value={draft.animation}
+                  onChange={(value) => update({ animation: value })}
+                  columns={3}
+                  options={(settings.data.subtitle_animations ?? []).map((value) => ({
+                    value,
+                    label: ANIMATIONS[value] ?? value,
+                  }))}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-[12.5px] font-medium text-text/90">Surlignage</span>
+                <Segmented
+                  value={draft.highlight}
+                  onChange={(value) => update({ highlight: value })}
+                  columns={2}
+                  options={(settings.data.subtitle_highlights ?? []).map((value) => ({
+                    value,
+                    label: HIGHLIGHTS[value] ?? value,
+                  }))}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-[12.5px] font-medium text-text/90">Position à l'écran</span>
+                <Segmented
+                  value={draft.position}
+                  onChange={(value) => update({ position: value })}
+                  columns={3}
+                  options={(settings.data.subtitle_positions ?? []).map((value) => ({
+                    value,
+                    label: POSITIONS[value] ?? value,
+                  }))}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-[12.5px] font-medium text-text/90">Mots par ligne</span>
+                <Segmented
+                  value={String(draft.maxWords)}
+                  onChange={(value) => update({ maxWords: Number(value) })}
+                  columns={4}
+                  options={[2, 3, 4, 5].map((value) => ({
+                    value: String(value),
+                    label: String(value),
+                  }))}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-[12.5px] font-medium text-text/90">Taille</span>
+                <Segmented
+                  value={draft.sizeTier}
+                  onChange={(value) => update({ sizeTier: value as SizeTier })}
+                  columns={3}
+                  options={[
+                    { value: "compact", label: "Compact" },
+                    { value: "standard", label: "Standard" },
+                    { value: "large", label: "Large" },
+                  ]}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <span className="text-[12.5px] font-medium text-text/90">Teinte d'accent</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {ACCENTS.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      onClick={() => update({ accent: color })}
+                      aria-label={`Couleur ${color}`}
+                      aria-pressed={draft.accent.toLowerCase() === color.toLowerCase()}
+                      className={cn(
+                        "h-6 w-6 rounded-full border transition-transform hover:scale-110",
+                        draft.accent.toLowerCase() === color.toLowerCase()
+                          ? "border-white/80 ring-2 ring-white/20"
+                          : "border-white/10",
+                      )}
+                      style={{ background: color }}
+                    />
+                  ))}
+                  <label className="relative ml-auto flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-ink/50 px-2 text-[10px] text-dim transition-colors hover:text-muted">
+                    <Palette size={12} />
+                    Perso
+                    <input
+                      type="color"
+                      value={draft.accent}
+                      onChange={(event) => update({ accent: event.target.value })}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                      aria-label="Couleur personnalisée"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 items-center gap-x-3 gap-y-2 border-t border-line-soft pt-3.5">
+                <Switch
+                  checked={draft.uppercase}
+                  onCheckedChange={(checked) => update({ uppercase: checked })}
+                  label="Majuscules"
+                />
+                <Switch
+                  checked={draft.emphasis}
+                  onCheckedChange={(checked) => update({ emphasis: checked })}
+                  label="Mots forts"
+                />
+              </div>
+              <p className="text-[10px] leading-relaxed text-dim">
+                « Mots forts » agrandit les mots déjà insistants (capitales, nombres,
+                ponctuation). Le karaoké ignore les couleurs alternées du preset.
+              </p>
+            </div>
+          </div>
+
+          <div className="panel p-5">
+            <div>
+              <p className="eyebrow">Montage</p>
+              <p className="mt-1 text-[11px] text-dim">Appliqués au prochain rendu.</p>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <Field label="Titre du clip">
                 <Input
                   value={draft.title}
-                  onChange={(event) =>
-                    update({ title: event.target.value, hook: event.target.value })
-                  }
+                  onChange={(event) => {
+                    const title = event.target.value;
+                    update(
+                      draft.hook === draft.title ? { title, hook: title } : { title },
+                    );
+                  }}
                 />
               </Field>
 
@@ -405,19 +722,25 @@ export default function Editor() {
                   ariaLabel="Mode de cadrage"
                 />
               </div>
+            </div>
+          </div>
 
-              <div className="space-y-2">
-                <span className="text-[13px] font-medium text-text/90">Style de sous-titres</span>
-                <Select
-                  value={draft.preset}
-                  onValueChange={(value) => update({ preset: value })}
-                  options={(settings.data.subtitle_presets.length
-                    ? settings.data.subtitle_presets
-                    : ["impact", "clean", "punch"]
-                  ).map((value) => ({ value, label: PRESETS[value] ?? value }))}
-                  ariaLabel="Style de sous-titres"
+          <div className="panel p-5">
+            <div>
+              <p className="eyebrow">Habillage</p>
+              <p className="mt-1 text-[11px] text-dim">
+                Accroche, signature et repère de progression.
+              </p>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <Field label="Accroche affichée" hint="4 s en haut">
+                <Input
+                  value={draft.hook}
+                  placeholder={draft.title}
+                  onChange={(event) => update({ hook: event.target.value })}
                 />
-              </div>
+              </Field>
 
               <Field label="Watermark" hint="optionnel">
                 <Input

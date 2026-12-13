@@ -22,7 +22,7 @@ choisit les passages, ajuste les coupes, lance le rendu.
 - Analyse **DeepSeek via OpenCode Go** en deux passes (blocs chevauchants, puis
   classement global), avec citations verbatim vérifiées.
 - Scoring pondéré sur six critères, calculé côté serveur.
-- Coupes **ancrées sur les phrases**, marges contextuelles, durée contrôlée.
+- Coupes **ancrées au mot et à la phrase**, séquences complètes, marges contextuelles, durée contrôlée.
 - Montage ffmpeg : 9:16 / 1:1 / 16:9 / 4:5, recadrage visage (OpenCV), fond flou
   en repli, sous-titres ASS mot par mot, accroche, watermark, barre de progression.
 - Interface React : tableau de bord, import, cartes de passages, éditeur, réglages.
@@ -35,7 +35,7 @@ Prérequis : **Python 3.12+**, [uv](https://docs.astral.sh/uv/), **ffmpeg 7** av
 libass/drawtext, **Node 20+**, ~2 Go libres (modèle Whisper + node_modules).
 
 ```bash
-cp .env.example .env          # renseigne OPENCODE_API_KEY
+cp .env.example .env          # clé OpenCode Go, ou configuration dans Réglages
 make setup                    # uv sync + npm install
 make build                    # compile l'interface
 uv run pehi serve             # http://127.0.0.1:8720
@@ -75,8 +75,14 @@ Une vidéo de quatre heures ne part jamais en un seul appel :
    verbatim et une note 0-10 par critère.
 3. **Garde-fou** : une citation absente du texte du bloc est rejetée. Les
    timecodes ne viennent pas du modèle, ils viennent des segments retrouvés.
-4. **Passe globale** : déduplication, classement, réécriture des titres.
-5. **Score calculé par nous** (jamais par le modèle) :
+4. **Complétude** : le prompt exige une séquence entière (mise en situation →
+   chute), et une passe batchée vérifie ensuite si le début ou la fin manque.
+   Les phrases nécessaires sont recopiées verbatim puis ancrées ; un passage
+   dont la séquence complète dépasse le budget est écarté, pas tronqué.
+5. **Passe globale** : déduplication, classement, réécriture des titres. Le
+   modèle voit le début et la fin de chaque citation et privilégie la version
+   la plus complète en cas de doublon.
+6. **Score calculé par nous** (jamais par le modèle) :
 
 | Critère | Pondération |
 |---|---:|
@@ -89,11 +95,18 @@ Une vidéo de quatre heures ne part jamais en un seul appel :
 
 ### 4. Sélection
 
-La citation est localisée dans la transcription, puis les bornes sont ajustées :
-début de phrase, fin de phrase, 0,35 s avant et 0,6 s après, sans empiéter sur le
-segment voisin. Si le passage n'est pas autonome, on étend d'un segment avant et
-après. La durée maximale (90 s par défaut) est une contrainte ferme ; la durée
-minimale (12 s) évite les clips trop courts.
+La citation est localisée mot par mot dans la transcription, puis les bornes
+sont ajustées au début et à la fin de la phrase réelle — même quand Whisper a
+coupé cette phrase sur plusieurs segments. Les `context_before` /
+`context_after` fournis par le modèle sont ancrés et inclus, et une phrase de
+conclusion collée (« Donc… ») est rattachée à l'anecdote. Les marges de 0,35 s
+et 0,6 s ne débordent jamais sur le mot voisin.
+
+La durée minimale (12 s) s'obtient en ajoutant des phrases entières, jamais un
+segment coupé. La durée cible reste 90 s ; pour finir une phrase, le clip peut
+aller jusqu'à 95 s (la tolérance de l'API et du rendu). Au-delà, le passage est
+**écarté** : on préfère ne pas produire un clip plutôt que publier une histoire
+coupée.
 
 ### 5. Montage
 
@@ -103,12 +116,35 @@ Une seule passe ffmpeg par clip :
   trajectoire médiane lissée, crop 9:16. Si les visages sont trop rares ou
   incohérents (moins de 40 % des images), l'image entière reste visible sur un
   fond flou : on ne fabrique pas un crop à partir d'un point de détection douteux.
-- **Sous-titres ASS** : 1-3 mots par ligne, mot prononcé surligné, marges de
-  sécurité, trois presets (`impact`, `clean`, `punch`).
+- **Sous-titres ASS animés** : 1-5 mots par ligne, mot prononcé mis en scène
+  (pop, rebond, zoom, shake, karaoké), surlignage couleur / halo / souligné,
+  position bas-milieu-haut, neuf presets dont `hormozi`, `neon` et `vivid`.
 - **Habillage** : accroche en haut pendant 4 s, watermark optionnel, barre de
   progression.
 - **Export** : H.264 yuv420p, AAC 160 k, `loudnorm` -16 LUFS, `+faststart`,
   1080×1920 (ou 1080×1080 / 1920×1080 / 1080×1350).
+
+### Sous-titres dynamiques
+
+Le style se règle dans l'éditeur, avec un aperçu animé avant le rendu. Le moteur
+ASS n'ajoute qu'une passe ffmpeg : aucune image intermédiaire.
+
+| Preset | Intention |
+|---|---|
+| `impact` | Capitales, mot actif ambre, pop |
+| `clean` | Bas de casse, vert d'eau, zoom discret |
+| `punch` | 2 mots, rouge corail, shake |
+| `hormozi` | Halo épais, jaune citron, contours noirs |
+| `karaoke` | Remplissage natif `\kf` mot par mot |
+| `neon` | Halo cyan et zoom lumineux |
+| `bounce` | Écrasement / détente sur chaque mot |
+| `cinema` | Sobre, souligné, 5 mots par ligne |
+| `vivid` | Couleurs alternées à chaque mot |
+
+Chaque preset est une base ; le clip peut surcharger l'animation, le
+surlignage, la position, la teinte d'accent, la taille et le nombre de mots. Les
+valeurs invalides ou hors bornes sont ramenées au preset, jamais transmises
+telles quelles à libass.
 
 ## Interface
 
@@ -121,7 +157,7 @@ Une seule passe ffmpeg par clip :
 | **Tableau de bord** | Stats, projets récents, état des traitements |
 | **Nouveau projet** | Dépôt de fichier ou lien, titre, langue |
 | **Projet** | Progression, cartes de passages (score, catégorie, citation, justification), filtre, transcription, clips |
-| **Éditeur** | Points de coupe, format, cadrage, preset de sous-titres, accroche, watermark, rendu, téléchargement |
+| **Éditeur** | Points de coupe, format, cadrage, sous-titres animés (preset, animation, halo, position, accent), aperçu, accroche, watermark, rendu, téléchargement |
 | **Réglages** | IA, Whisper, montage, diagnostic, commandes |
 
 ## CLI
@@ -132,6 +168,7 @@ uv run pehi analyze <vidéo> --mock          # sans IA (heuristique locale)
 uv run pehi list                            # projets
 uv run pehi show <projet>                   # passages + clips
 uv run pehi render <projet> --all --aspect 9:16
+uv run pehi render <projet> --all --preset hormozi --animation bounce
 uv run pehi clips
 uv run pehi doctor                          # ffmpeg, IA, Whisper, disque
 uv run pehi clean [--all]                   # caches (et médias)
@@ -141,8 +178,10 @@ uv run pehi clean [--all]                   # caches (et médias)
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `AI_PROVIDER` | `opencode-go` | `opencode-go`, `deepseek` ou `mock` |
+| `AI_PROVIDER` | `opencode-go` | `opencode-go`, `deepseek`, `custom` ou `mock` |
 | `AI_MODEL` | `deepseek-v4.1-flash` | modèle du fournisseur |
+| `AI_BASE_URL` | — | endpoint libre (fournisseur `custom`) |
+| `AI_API_KEY` | — | clé générique (fournisseur `custom`) |
 | `OPENCODE_API_KEY` | — | clé OpenCode Go |
 | `DEEPSEEK_API_KEY` | — | clé DeepSeek directe |
 | `OPENCODE_SESSION` | dérivée | en-tête `x-opencode-session` |
@@ -151,15 +190,34 @@ uv run pehi clean [--all]                   # caches (et médias)
 | `WHISPER_COMPUTE_TYPE` | `int8` | quantification CTranslate2 |
 | `LANGUAGE` | `fr` | langue parlée ; vide = auto |
 | `WINDOW_CHARS` / `WINDOW_OVERLAP_S` | 6000 / 90 | découpage de l'analyse |
+| `AI_COMPLETENESS_PASS` | `true` | vérifie débuts/fins et ajoute les phrases manquantes (une requête en plus) |
 | `MAX_MOMENTS` | 12 | passages conservés |
 | `CLIP_MIN_S` / `CLIP_MAX_S` | 12 / 90 | bornes de durée |
-| `SUBTITLE_PRESET` | `impact` | style par défaut |
+| `SUBTITLE_PRESET` | `impact` | style par défaut (`impact`, `clean`, `punch`, `hormozi`, `karaoke`, `neon`, `bounce`, `cinema`, `vivid`) |
 | `FONT_FAMILY` | `Helvetica Neue` | police libass |
 | `DATA_DIR` / `DB_PATH` | `data` / `data/pehi.sqlite` | stockage local |
 
 OpenCode Go exige l'en-tête `x-opencode-session` (sans lui : `400
 MissingSessionID`) et facture les tokens de raisonnement. Le client envoie
 `reasoning_effort: "none"` et rejoue sans ce levier si le serveur le refuse.
+
+### Changer d'IA sans redémarrer
+
+**Réglages → Intelligence** permet de choisir le fournisseur, le modèle et la
+clé. Quatre fournisseurs : OpenCode Go, DeepSeek, **Compatible OpenAI** (URL
+libre : OpenRouter, Groq, Ollama, LM Studio, vLLM…) et le mode hors-ligne.
+
+- **Charger les modèles** interroge `GET /models` de l'endpoint et alimente le
+  champ modèle (liste filtrable). Sur OpenCode Go, 36 modèles sont exposés.
+- **Tester la connexion** valide la clé sans enregistrer.
+- La configuration enregistrée est stockée dans `data/pehi.sqlite` (table
+  `app_settings`), **jamais renvoyée par l'API** (seule une terminaison masquée
+  est exposée), et prioritaire sur le `.env`. « Revenir au .env » l'efface.
+- Elle est relue **au début de chaque analyse** : aucun redémarrage du serveur.
+  La transcription et les clips ne dépendent pas de ce réglage.
+
+Ne partage pas `data/pehi.sqlite` si tu y as enregistré une clé : elle y est
+stockée en clair, comme dans un `.env` local.
 
 ## Architecture du code
 
@@ -168,6 +226,7 @@ src/pehi/
 ├─ api.py            FastAPI, streaming Range, service du build React
 ├─ cli.py            commandes Typer/Rich
 ├─ config.py         Settings (pydantic-settings) + contrats fournisseurs
+├─ ai_config.py      configuration IA à chaud : base, .env, masquage, validation
 ├─ db.py             schéma SQLite idempotent (WAL)
 ├─ repo.py           accès projets / segments / passages / clips
 ├─ jobs.py           file de travaux atomique
@@ -181,7 +240,7 @@ src/pehi/
    ├─ transcribe.py  faster-whisper + cache
    ├─ prompts.py     prompts FR, schéma JSON, grille
    ├─ analyze.py     fenêtres, passes locales/globale
-   ├─ select.py      ancrage des citations, marges, déduplication
+   ├─ select.py      ancrage mot/phrase, complétude, marges, déduplication
    ├─ reframe.py     détection visage, plan de crop
    ├─ subtitles.py   ASS mot par mot, accroche, watermark
    └─ render.py      graphe ffmpeg et rendu
@@ -196,7 +255,7 @@ les moteurs ni l'API : seule la table `jobs` change d'implémentation.
 
 ```bash
 uv run ruff check .
-uv run pytest                 # 52 tests, dont trois rendus MP4 réels
+uv run pytest                 # suite complète, dont trois rendus MP4 réels
 cd web && npm run build       # typecheck + build
 ```
 
@@ -238,6 +297,9 @@ quelques minutes d'analyse et de rendu.
   réel (mesuré : 53 s en 11 s). Un live de 4 h demande ~50 min de transcription.
 - **Disque** : le modèle Whisper et les clips s'accumulent ; `pehi clean --all`
   nettoie les médias sans toucher à la base.
+- **Séquences trop longues** : une histoire complète qui dépasse 95 s (90 s de
+  cible + 5 s de tolérance) est écartée plutôt que coupée. Pour la garder,
+  augmente `CLIP_MAX_S` ou découpe-la à la main dans l'éditeur.
 
 ## Dépannage
 

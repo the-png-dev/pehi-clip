@@ -299,29 +299,32 @@ def resolve_style(
     """
     style: dict[str, Any] = dict(DEFAULT_STYLE)
     style.update(PRESETS.get(str(preset), PRESETS["impact"]))
+    base = dict(style)  # preset de référence : repli des surcharges invalides
     for key, value in (overrides or {}).items():
         if key in DEFAULT_STYLE:
             style[key] = value
 
-    style["size"] = _integer(style.get("size"), 74, 24, 150)
-    style["active"] = _color(style.get("active"), DEFAULT_STYLE["active"])
-    style["primary"] = _color(style.get("primary"), DEFAULT_STYLE["primary"])
-    style["outline"] = _color(style.get("outline"), DEFAULT_STYLE["outline"])
-    style["outline_w"] = _integer(style.get("outline_w"), 4, 0, 20)
-    style["shadow"] = _integer(style.get("shadow"), 2, 0, 20)
-    style["uppercase"] = _boolean(style.get("uppercase"), True)
-    style["max_words"] = _integer(style.get("max_words"), 3, 1, 6)
-    style["max_chars"] = _integer(style.get("max_chars"), 20, 6, 60)
-    style["bold"] = _boolean(style.get("bold"), True)
-    style["margin_v"] = _integer(style.get("margin_v"), 260, 0, 900)
-    style["position"] = _choice(style.get("position"), POSITIONS, "bottom")
-    style["animation"] = _choice(style.get("animation"), ANIMATIONS, "pop")
-    style["highlight"] = _choice(style.get("highlight"), HIGHLIGHTS, "color")
-    style["halo"] = _color(style.get("halo"), "")
-    style["halo_w"] = _integer(style.get("halo_w"), 11, 0, 30)
-    style["active_scale"] = _number(style.get("active_scale"), 1.06, 0.8, 1.6)
-    style["emphasis"] = _boolean(style.get("emphasis"), False)
-    style["spacing"] = _integer(style.get("spacing"), 0, 0, 12)
+    style["size"] = _integer(style.get("size"), int(base["size"]), 24, 150)
+    style["active"] = _color(style.get("active"), str(base["active"]))
+    style["primary"] = _color(style.get("primary"), str(base["primary"]))
+    style["outline"] = _color(style.get("outline"), str(base["outline"]))
+    style["outline_w"] = _integer(style.get("outline_w"), int(base["outline_w"]), 0, 20)
+    style["shadow"] = _integer(style.get("shadow"), int(base["shadow"]), 0, 20)
+    style["uppercase"] = _boolean(style.get("uppercase"), bool(base["uppercase"]))
+    style["max_words"] = _integer(style.get("max_words"), int(base["max_words"]), 1, 6)
+    style["max_chars"] = _integer(style.get("max_chars"), int(base["max_chars"]), 6, 60)
+    style["bold"] = _boolean(style.get("bold"), bool(base["bold"]))
+    style["margin_v"] = _integer(style.get("margin_v"), int(base["margin_v"]), 0, 900)
+    style["position"] = _choice(style.get("position"), POSITIONS, str(base["position"]))
+    style["animation"] = _choice(style.get("animation"), ANIMATIONS, str(base["animation"]))
+    style["highlight"] = _choice(style.get("highlight"), HIGHLIGHTS, str(base["highlight"]))
+    style["halo"] = _color(style.get("halo"), str(base["halo"]))
+    style["halo_w"] = _integer(style.get("halo_w"), int(base["halo_w"]), 0, 30)
+    style["active_scale"] = _number(
+        style.get("active_scale"), float(base["active_scale"]), 0.8, 1.6
+    )
+    style["emphasis"] = _boolean(style.get("emphasis"), bool(base["emphasis"]))
+    style["spacing"] = _integer(style.get("spacing"), int(base["spacing"]), 0, 12)
     raw_palette = style.get("palette")
     palette: list[str] = []
     if isinstance(raw_palette, (list, tuple)):
@@ -329,6 +332,8 @@ def resolve_style(
             color = _color(item, "")
             if color:
                 palette.append(color)
+    if not palette and isinstance(base.get("palette"), (list, tuple)):
+        palette = [color for color in base["palette"] if _color(color, "")]
     style["palette"] = palette
     return style
 
@@ -353,6 +358,7 @@ def preset_catalog() -> list[dict[str, Any]]:
                 "bold": style["bold"],
                 "max_words": style["max_words"],
                 "size": style["size"],
+                "emphasis": style["emphasis"],
                 "colors": {
                     "primary": style["primary"],
                     "active": style["active"],

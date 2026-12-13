@@ -181,6 +181,18 @@ def render(
     all_moments: bool = typer.Option(False, "--all", help="Tous les passages, même non retenus"),
     aspect: str = typer.Option("9:16", help="9:16 | 1:1 | 16:9 | 4:5"),
     reframe: str = typer.Option("auto", help="auto | center | blur"),
+    preset: str = typer.Option(
+        "",
+        help="impact | clean | punch | hormozi | karaoke | neon | bounce | cinema | vivid",
+    ),
+    animation: str = typer.Option(
+        "", help="none | pop | bounce | zoom | shake | karaoke (défaut du preset)"
+    ),
+    highlight: str = typer.Option(
+        "", help="color | halo | underline | none (défaut du preset)"
+    ),
+    position: str = typer.Option("", help="bottom | middle | top (défaut du preset)"),
+    accent: str = typer.Option("", help="teinte d'accent #RRGGBB (défaut du preset)"),
 ) -> None:
     """Monte un ou plusieurs clips pour un projet."""
     from .worker import process_until_done
@@ -204,8 +216,26 @@ def render(
             console.print("[yellow]Aucun passage à monter.[/yellow]")
             raise typer.Exit(code=1)
 
+        overrides = {
+            key: value
+            for key, value in (
+                ("animation", animation),
+                ("highlight", highlight),
+                ("position", position),
+                ("active", accent),
+            )
+            if value
+        }
         pending: list[tuple[str, str]] = []
         for item in selection:
+            style: dict[str, object] = {
+                "subtitle_preset": preset or settings.subtitle_preset,
+                "hook": item["title"],
+                "progress_bar": True,
+                "watermark": "",
+            }
+            if overrides:
+                style["subtitle_style"] = overrides
             clip = repo.create_clip(
                 conn,
                 project_id=project_id,
@@ -215,12 +245,7 @@ def render(
                 end_time=float(item["end_time"]),
                 aspect=aspect,
                 reframe=reframe,
-                style={
-                    "subtitle_preset": settings.subtitle_preset,
-                    "hook": item["title"],
-                    "progress_bar": True,
-                    "watermark": "",
-                },
+                style=style,
             )
             repo.update_clip(conn, clip["id"], status="queued")
             job = jobs.enqueue(

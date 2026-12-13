@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import { cn } from "../lib/cn";
 
@@ -121,18 +121,20 @@ export function SubtitlePreview({
             }
 
             return (
-              <span
-                key={isActive ? `active-${index}` : `word-${wordIndex}`}
-                className={cn(
-                  "inline-block",
-                  animated && `caption-${animation}`,
-                  isActive && karaoke && highlight !== "none" && "caption-karaoke",
-                )}
-                style={style}
-              >
-                {word}
-                {wordIndex < words.length - 1 ? "\u00a0" : ""}
-              </span>
+              <Fragment key={`slot-${wordIndex}`}>
+                <span
+                  key={isActive ? `active-${index}` : `word-${wordIndex}`}
+                  className={cn(
+                    "inline-block",
+                    animated && `caption-${animation}`,
+                    isActive && karaoke && highlight !== "none" && "caption-karaoke",
+                  )}
+                  style={style}
+                >
+                  {word}
+                </span>
+                {wordIndex < words.length - 1 ? " " : ""}
+              </Fragment>
             );
           })}
         </p>
