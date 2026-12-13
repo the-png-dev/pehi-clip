@@ -1,0 +1,159 @@
+import { useQuery } from "@tanstack/react-query";
+import { LayoutGrid, Plus, Settings2 } from "lucide-react";
+import { Link, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
+
+import { api } from "./lib/api";
+import { cn } from "./lib/cn";
+import Dashboard from "./pages/Dashboard";
+import Editor from "./pages/Editor";
+import NewProject from "./pages/NewProject";
+import ProjectPage from "./pages/Project";
+import SettingsPage from "./pages/Settings";
+import { buttonVariants } from "./components/ui/button";
+
+const NAV = [
+  { to: "/", label: "Tableau de bord", icon: LayoutGrid, end: true },
+  { to: "/new", label: "Nouveau projet", icon: Plus, end: false },
+  { to: "/settings", label: "Réglages", icon: Settings2, end: false },
+];
+
+function Brand() {
+  return (
+    <Link to="/" className="flex items-center gap-2.5">
+      <span className="grid h-8 w-8 place-items-center rounded-[10px] bg-amber font-display text-[22px] leading-none text-ink">
+        p
+      </span>
+      <span className="flex items-baseline gap-1.5">
+        <span className="font-display text-[26px] leading-none">pehi</span>
+        <span className="font-mono text-[10px] uppercase tracking-[0.24em] text-dim">clip</span>
+      </span>
+    </Link>
+  );
+}
+
+function Shell() {
+  const location = useLocation();
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
+  const configured = settings.data?.ai.configured;
+  const provider = settings.data?.ai.provider ?? "—";
+  const model = settings.data?.ai.model || "défaut";
+  const onDashboard = location.pathname === "/";
+
+  return (
+    <div className="min-h-dvh lg:grid lg:grid-cols-[232px_minmax(0,1fr)]">
+      <aside className="sticky top-0 hidden h-dvh flex-col border-r border-line-soft px-5 py-6 lg:flex">
+        <Brand />
+        <nav className="mt-10 space-y-0.5">
+          {NAV.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) =>
+                cn(
+                  "group flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] transition-colors",
+                  isActive
+                    ? "bg-raised text-text shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]"
+                    : "text-muted hover:bg-panel hover:text-text",
+                )
+              }
+            >
+              <item.icon size={15} className="text-dim group-hover:text-muted" />
+              {item.label}
+            </NavLink>
+          ))}
+        </nav>
+
+        <div className="mt-auto space-y-3">
+          <Link
+            to="/settings"
+            className="block rounded-xl border border-line-soft bg-panel p-3 transition-colors hover:border-line"
+          >
+            <div className="flex items-center gap-2">
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  configured ? "bg-mint" : "bg-coral",
+                )}
+              />
+              <span className="text-[11px] font-medium text-text/90">
+                {configured ? "IA connectée" : "IA à configurer"}
+              </span>
+            </div>
+            <p className="mono-num mt-1.5 truncate text-[10px] text-dim">
+              {provider} / {model}
+            </p>
+          </Link>
+          <p className="px-1 text-[10px] text-dim">
+            v0.1 · open source · MIT
+            <br />
+            <span className="text-dim/70">traitement local</span>
+          </p>
+        </div>
+      </aside>
+
+      <div className="min-w-0">
+        <header className="sticky top-0 z-40 flex items-center justify-between border-b border-line-soft bg-canvas/85 px-5 py-3 backdrop-blur lg:hidden">
+          <Brand />
+          <nav className="flex items-center gap-1">
+            {NAV.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                aria-label={item.label}
+                className={({ isActive }) =>
+                  cn(
+                    "grid h-9 w-9 place-items-center rounded-full transition-colors",
+                    isActive ? "bg-raised text-text" : "text-dim hover:text-text",
+                  )
+                }
+              >
+                <item.icon size={16} />
+              </NavLink>
+            ))}
+          </nav>
+        </header>
+
+        <main
+          className={cn(
+            "mx-auto w-full max-w-[1180px] px-5 pb-24 sm:px-8",
+            onDashboard ? "pt-8 lg:pt-10" : "pt-8 lg:pt-10",
+          )}
+        >
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
+      <p className="eyebrow">Erreur 404</p>
+      <h1 className="mt-3 font-display text-4xl">Cette page n'existe pas.</h1>
+      <p className="mt-3 max-w-sm text-sm text-muted">
+        Le lien est peut-être obsolète, ou le projet a été supprimé.
+      </p>
+      <Link to="/" className={cn(buttonVariants({ variant: "primary" }), "mt-6")}>
+        Retour au tableau de bord
+      </Link>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route element={<Shell />}>
+        <Route index element={<Dashboard />} />
+        <Route path="new" element={<NewProject />} />
+        <Route path="p/:projectId" element={<ProjectPage />} />
+        <Route path="p/:projectId/clip/:clipId" element={<Editor />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="*" element={<NotFound />} />
+      </Route>
+    </Routes>
+  );
+}

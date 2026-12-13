@@ -1,0 +1,722 @@
+"""API HTTP de Pehi-Clip.
+
+FastAPI expose les projets, les transcriptions, les passages et les clips ;
+en production locale, la même application sert le build React. Les traitements
+lourds ne tournent jamais dans une requête : ils passent par la table `jobs`.
+"""
+
+from __future__ import annotations
+
+import logging
+import mimetypes
+import re
+import shutil
+import subprocess
+import time
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+
+from . import __version__, ai_config, jobs, repo
+from .ai import AiClient
+from .config import Settings
+from .db import connect, init_db
+from .errors import PehiError
+from .pipeline.ingest import grab_poster
+from .pipeline.reframe import TARGETS
+from .pipeline.subtitles import (
+    ANIMATIONS,
+    HIGHLIGHTS,
+    POSITIONS,
+    PRESETS,
+    preset_catalog,
+)
+from .pipeline.transcribe import probe_model
+from .schemas import REFRAMES, AiSettingsPatch, ClipCreate, ClipPatch, MomentPatch
+from .util import fmt_timecode, free_disk_gb
+from .worker import start_worker_thread
+
+log = logging.getLogger("pehi.api")
+
+VIDEO_SUFFIXES = {
+    ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".flv",
+    ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".wmv",
+}
+CHUNK = 1024 * 1024
+
+
+def _root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _unlink(value: str | Path | None) -> None:
+    if not value:
+        return
+    Path(value).unlink(missing_ok=True)
+
+
+def _safe_url_name(url: str) -> str:
+    parsed = urlparse(url)
+    name = Path(parsed.path).stem.replace("-", " ").replace("_", " ").strip()
+    return name[:80] or parsed.netloc or "Vidéo importée"
+
+
+def _range_response(path: Path, request: Request) -> Any:
+    if not path.is_file():
+        raise HTTPException(404, "fichier introuvable")
+    size = path.stat().st_size
+    media_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+    raw_range = (request.headers.get("range") or "").strip()
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", raw_range)
+    if not raw_range or match is None:
+        return FileResponse(path, media_type=media_type, headers=headers)
+
+    start_raw, end_raw = match.groups()
+    if start_raw == "" and end_raw == "":
+        return JSONResponse(
+            {"detail": "plage invalide"}, status_code=416, headers={"Content-Range": f"bytes */{size}"}
+        )
+    if start_raw == "":
+        length = int(end_raw)
+        start = max(0, size - length)
+        end = size - 1
+    else:
+        start = int(start_raw)
+        end = int(end_raw) if end_raw else size - 1
+    end = min(end, size - 1)
+    if start >= size or start > end:
+        return JSONResponse(
+            {"detail": "plage hors fichier"},
+            status_code=416,
+            headers={"Content-Range": f"bytes */{size}"},
+        )
+    length = end - start + 1
+    headers.update(
+        {
+            "Content-Range": f"bytes {start}-{end}/{size}",
+            "Content-Length": str(length),
+        }
+    )
+
+    def iterator() -> Iterator[bytes]:
+        with path.open("rb") as handle:
+            handle.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = handle.read(min(CHUNK, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(iterator(), status_code=206, media_type=media_type, headers=headers)
+
+
+def create_app(
+    settings: Settings | None = None, *, start_worker: bool = False
+) -> FastAPI:
+    settings = settings or Settings()
+    settings.ensure_dirs()
+    init_db(settings.db_path)
+    log.info("base %s — IA %s", settings.db_path, settings.ai_provider)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        stop = None
+        if start_worker:
+            _, stop = start_worker_thread(settings)
+        yield
+        if stop is not None:
+            stop.set()
+
+    app = FastAPI(
+        title="Pehi-Clip",
+        version=__version__,
+        description="Transformer des vidéos longues en clips courts",
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.state.probe = {"at": 0.0, "value": None}
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8720",
+            "http://127.0.0.1:8720",
+        ],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def get_conn():
+        conn = connect(settings.db_path, check_same_thread=False)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @app.exception_handler(PehiError)
+    async def _pehi_error(_: Request, exc: PehiError) -> JSONResponse:
+        log.warning("erreur métier : %s", exc)
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    # ------------------------------------------------------------- sérialiseurs
+    def project_out(project: dict) -> dict:
+        data = dict(project)
+        project_id = data["id"]
+        data["video_url"] = (
+            f"/api/projects/{project_id}/video" if data.get("source_path") else ""
+        )
+        data["poster_url"] = (
+            f"/api/projects/{project_id}/poster" if data.get("poster_path") else ""
+        )
+        data["duration_clock"] = fmt_timecode(data.get("duration") or 0)
+        return data
+
+    def moment_out(moment: dict) -> dict:
+        data = dict(moment)
+        data["poster_url"] = f"/api/moments/{data['id']}/poster"
+        data["start_clock"] = fmt_timecode(data["start_time"])
+        data["end_clock"] = fmt_timecode(data["end_time"])
+        data["duration"] = round(data["end_time"] - data["start_time"], 2)
+        return data
+
+    def clip_out(clip: dict) -> dict:
+        data = dict(clip)
+        ready = data.get("status") == "ready" and data.get("output_path")
+        data["output_url"] = f"/api/clips/{data['id']}/file" if ready else ""
+        data["poster_url"] = (
+            f"/api/clips/{data['id']}/poster" if data.get("poster_path") else ""
+        )
+        data["duration"] = round(data["end_time"] - data["start_time"], 2)
+        data["start_clock"] = fmt_timecode(data["start_time"])
+        data["end_clock"] = fmt_timecode(data["end_time"])
+        return data
+
+    def require_project(conn, project_id: str) -> dict:
+        project = repo.get_project(conn, project_id)
+        if project is None:
+            raise HTTPException(404, "projet introuvable")
+        return project
+
+    def require_clip(conn, clip_id: str) -> dict:
+        clip = repo.get_clip(conn, clip_id)
+        if clip is None:
+            raise HTTPException(404, "clip introuvable")
+        return clip
+
+    # ------------------------------------------------------------------ santé
+    @app.get("/api/health")
+    def health(conn=Depends(get_conn)) -> dict:
+        ai = ai_config.describe(settings, conn)
+        return {
+            "ok": True,
+            "version": __version__,
+            "ffmpeg": bool(shutil.which("ffmpeg")),
+            "ai": {
+                "provider": ai["provider"],
+                "model": ai["model"],
+                "configured": ai["configured"],
+            },
+            "whisper": probe_model(settings),
+            "disk_free_gb": round(free_disk_gb(settings.data_dir), 1),
+            "web_built": (_root() / "web" / "dist" / "index.html").is_file(),
+        }
+
+    @app.get("/api/settings")
+    def read_settings(conn=Depends(get_conn)) -> dict:
+        ai = ai_config.describe(settings, conn)
+        ai["allow_url_import"] = settings.allow_url_import
+        return {
+            "ai": ai,
+            "whisper": probe_model(settings),
+            "aspects": list(TARGETS),
+            "reframes": list(REFRAMES),
+            "subtitle_presets": sorted(PRESETS),
+            "subtitle_presets_detail": preset_catalog(),
+            "subtitle_animations": list(ANIMATIONS),
+            "subtitle_highlights": list(HIGHLIGHTS),
+            "subtitle_positions": list(POSITIONS),
+            "clip_min_s": settings.clip_min_s,
+            "clip_max_s": settings.clip_max_s,
+            "max_moments": settings.max_moments,
+            "data_dir": str(settings.data_dir.resolve()),
+            "defaults": {
+                "aspect": "9:16",
+                "reframe": "auto",
+                "subtitle_preset": settings.subtitle_preset,
+                "font": settings.font_family,
+            },
+        }
+
+    @app.put("/api/settings/ai")
+    def update_ai(body: AiSettingsPatch, conn=Depends(get_conn)) -> dict:
+        """Enregistre fournisseur / modèle / URL / clé. La clé n'est jamais renvoyée."""
+        if not body.provider:
+            raise HTTPException(400, "fournisseur requis")
+        config = ai_config.save(
+            settings,
+            conn,
+            provider=body.provider,
+            model=body.model,
+            base_url=body.base_url,
+            api_key=body.api_key,
+            clear_api_key=body.clear_api_key,
+        )
+        app.state.probe = {"at": 0.0, "value": None}
+        return {
+            "ai": ai_config.describe(settings, conn),
+            "effective": {
+                "provider": config.provider,
+                "model": config.model,
+                "base_url": config.base_url,
+            },
+        }
+
+    @app.delete("/api/settings/ai")
+    def reset_ai(conn=Depends(get_conn)) -> dict:
+        """Revient à la configuration du `.env`."""
+        ai_config.reset(conn)
+        app.state.probe = {"at": 0.0, "value": None}
+        return {"ai": ai_config.describe(settings, conn)}
+
+    @app.post("/api/settings/ai/test")
+    def test_ai(
+        body: AiSettingsPatch | None = None, conn=Depends(get_conn)
+    ) -> dict:
+        """Teste les valeurs du formulaire sans les enregistrer."""
+        overrides = body.model_dump(exclude_none=True) if body else {}
+        config = ai_config.candidate(settings, conn, overrides)
+        probe = AiClient(settings, config).probe()
+        return {
+            "ok": bool(probe.get("ok")),
+            "detail": str(probe.get("detail") or ""),
+            "provider": config.provider,
+            "model": config.model,
+        }
+
+    @app.post("/api/settings/ai/models")
+    def ai_models(
+        body: AiSettingsPatch | None = None, conn=Depends(get_conn)
+    ) -> dict:
+        """Liste les modèles exposés par l'endpoint (bouton « Charger »)."""
+        overrides = body.model_dump(exclude_none=True) if body else {}
+        config = ai_config.candidate(settings, conn, overrides)
+        models = AiClient(settings, config).list_models()
+        return {"models": models, "provider": config.provider}
+
+    @app.get("/api/doctor")
+    def doctor(force: bool = False, conn=Depends(get_conn)) -> dict:
+        stamp = time.time()
+        cached = app.state.probe
+        if not force and cached["value"] and stamp - cached["at"] < 60:
+            return cached["value"]
+        ai = ai_config.describe(settings, conn)
+        try:
+            probe = AiClient(settings, ai_config.resolve(settings, conn)).probe()
+        except PehiError as exc:
+            probe = {
+                "ok": False,
+                "provider": ai["provider"],
+                "model": ai["model"],
+                "detail": str(exc),
+            }
+        ai_view = {
+            **ai,
+            "ok": bool(probe.get("ok")),
+            "detail": str(probe.get("detail") or ai.get("error") or ""),
+        }
+        checks = [
+            {
+                "label": "ffmpeg",
+                "ok": bool(shutil.which("ffmpeg")),
+                "detail": _version("ffmpeg"),
+            },
+            {
+                "label": "ffprobe",
+                "ok": bool(shutil.which("ffprobe")),
+                "detail": _version("ffprobe"),
+            },
+            {
+                "label": f"IA — {ai_view['provider']}",
+                "ok": bool(ai_view["ok"]),
+                "detail": str(ai_view["detail"] or ai_view.get("model") or ""),
+            },
+            {
+                "label": f"Whisper — {settings.whisper_model}",
+                "ok": True,
+                "detail": (
+                    f"{probe_model(settings)['size_mb']} Mo déjà téléchargés"
+                    if probe_model(settings)["downloaded"]
+                    else "téléchargé au premier usage"
+                ),
+            },
+            {
+                "label": "Disque",
+                "ok": free_disk_gb(settings.data_dir) > 0.6,
+                "detail": f"{free_disk_gb(settings.data_dir):.1f} Go libres",
+            },
+        ]
+        value = {"ok": all(item["ok"] for item in checks), "checks": checks, "ai": ai_view}
+        app.state.probe = {"at": stamp, "value": value}
+        return value
+
+    # ----------------------------------------------------------------- projets
+    @app.get("/api/projects")
+    def list_projects(conn=Depends(get_conn)) -> dict:
+        projects = [project_out(item) for item in repo.list_projects(conn)]
+        return {"projects": projects, "stats": repo.stats(conn)}
+
+    @app.post("/api/projects", status_code=201)
+    async def create_project(
+        title: str = Form(""),
+        source_url: str = Form(""),
+        language: str = Form("fr"),
+        file: UploadFile | None = File(default=None),
+        conn=Depends(get_conn),
+    ) -> dict:
+        has_file = file is not None and bool(file.filename)
+        if has_file == bool(source_url.strip()):
+            raise HTTPException(
+                400, "fournis soit un fichier, soit un lien vidéo (pas les deux)"
+            )
+        if source_url and not settings.allow_url_import:
+            raise HTTPException(400, "l'import par lien est désactivé")
+        if free_disk_gb(settings.data_dir) < 1.2:
+            raise HTTPException(
+                400,
+                "moins de 1,2 Go libres : libère de l'espace avant d'importer une vidéo",
+            )
+
+        clean_language = (language or settings.language or "").strip()[:8] or "fr"
+        if has_file:
+            assert file is not None
+            suffix = Path(file.filename or "").suffix.lower()
+            if suffix not in VIDEO_SUFFIXES:
+                raise HTTPException(400, f"format vidéo non pris en charge : {suffix or '?'}")
+            fallback_title = Path(file.filename or "Vidéo").stem.replace("_", " ").strip()
+        else:
+            parsed = urlparse(source_url.strip())
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise HTTPException(400, "lien vidéo invalide (http/https attendu)")
+            fallback_title = _safe_url_name(source_url)
+
+        project = repo.create_project(
+            conn,
+            title=(title.strip() or fallback_title or "Vidéo importée")[:120],
+            source_kind="file" if has_file else "url",
+            source_url=source_url.strip(),
+            language=clean_language,
+        )
+        if project is None:  # pragma: no cover - sqlite improbable
+            raise HTTPException(500, "création du projet impossible")
+
+        if has_file:
+            assert file is not None
+            suffix = Path(file.filename or "").suffix.lower()
+            destination = settings.media_dir / project["id"] / f"source{suffix}"
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                written = 0
+                with destination.open("wb") as handle:
+                    while chunk := await file.read(4 * CHUNK):
+                        handle.write(chunk)
+                        written += len(chunk)
+                await file.close()
+                if written == 0:
+                    raise HTTPException(400, "fichier vide")
+                repo.update_project(conn, project["id"], source_path=str(destination))
+            except Exception:
+                repo.delete_project(conn, project["id"])
+                shutil.rmtree(destination.parent, ignore_errors=True)
+                raise
+
+        job = jobs.enqueue(conn, kind="analyze", project_id=project["id"])
+        project = repo.get_project(conn, project["id"])
+        return {"project": project_out(project), "job": job}
+
+    @app.get("/api/projects/{project_id}")
+    def get_project(project_id: str, conn=Depends(get_conn)) -> dict:
+        project = require_project(conn, project_id)
+        job = jobs.active_job(conn, project_id) or jobs.latest_job(conn, project_id)
+        return {
+            "project": project_out(project),
+            "moments": [moment_out(item) for item in repo.list_moments(conn, project_id)],
+            "clips": [clip_out(item) for item in repo.list_clips(conn, project_id)],
+            "job": job,
+        }
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(project_id: str, conn=Depends(get_conn)) -> dict:
+        require_project(conn, project_id)
+        clips = repo.list_clips(conn, project_id)
+        for clip in clips:
+            _unlink(clip.get("output_path"))
+            _unlink(clip.get("poster_path"))
+            _unlink(settings.clips_dir / f"{clip['id']}.ass")
+        repo.delete_project(conn, project_id)
+        shutil.rmtree(settings.media_dir / project_id, ignore_errors=True)
+        return {"ok": True}
+
+    @app.post("/api/projects/{project_id}/analyze")
+    def relaunch_analysis(project_id: str, conn=Depends(get_conn)) -> dict:
+        project = require_project(conn, project_id)
+        if jobs.active_job(conn, project_id):
+            raise HTTPException(409, "une analyse est déjà en cours")
+        repo.set_progress(
+            conn, project_id, status="queued", stage="En attente", progress=0.0, error=""
+        )
+        job = jobs.enqueue(conn, kind="analyze", project_id=project_id)
+        return {"project": project_out(repo.get_project(conn, project_id) or project), "job": job}
+
+    @app.get("/api/projects/{project_id}/transcript")
+    def transcript(
+        project_id: str,
+        offset: int = 0,
+        limit: int = 400,
+        conn=Depends(get_conn),
+    ) -> dict:
+        require_project(conn, project_id)
+        rows = conn.execute(
+            """SELECT COUNT(*) AS total FROM transcript_segments WHERE project_id = ?""",
+            (project_id,),
+        ).fetchone()
+        segments = conn.execute(
+            """SELECT idx, start_time, end_time, text, speaker_id
+               FROM transcript_segments WHERE project_id = ?
+               ORDER BY idx LIMIT ? OFFSET ?""",
+            (project_id, max(1, min(2000, limit)), max(0, offset)),
+        ).fetchall()
+        return {
+            "total": int(rows["total"] if rows else 0),
+            "segments": [
+                {
+                    **dict(row),
+                    "start_clock": fmt_timecode(row["start_time"]),
+                    "end_clock": fmt_timecode(row["end_time"]),
+                }
+                for row in segments
+            ],
+        }
+
+    @app.get("/api/projects/{project_id}/video")
+    def project_video(project_id: str, request: Request, conn=Depends(get_conn)) -> Any:
+        project = require_project(conn, project_id)
+        path = Path(project.get("source_path") or "")
+        if not path.is_file():
+            raise HTTPException(404, "vidéo source absente")
+        return _range_response(path, request)
+
+    @app.get("/api/projects/{project_id}/poster")
+    def project_poster(project_id: str, conn=Depends(get_conn)) -> Any:
+        project = require_project(conn, project_id)
+        path = Path(project.get("poster_path") or "")
+        if not path.is_file():
+            video = Path(project.get("source_path") or "")
+            if not video.is_file():
+                raise HTTPException(404, "aucune image disponible")
+            path = grab_poster(video, settings.cache_dir / f"project-{project_id}.jpg", at=1.0)
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
+
+    # ------------------------------------------------------------------ moments
+    @app.patch("/api/moments/{moment_id}")
+    def patch_moment(moment_id: str, body: MomentPatch, conn=Depends(get_conn)) -> dict:
+        moment = repo.get_moment(conn, moment_id)
+        if moment is None:
+            raise HTTPException(404, "passage introuvable")
+        fields = body.model_dump(exclude_unset=True, exclude_none=True)
+        if "start_time" in fields or "end_time" in fields:
+            project = require_project(conn, moment["project_id"])
+            duration = float(project.get("duration") or 0)
+            start = float(fields.get("start_time", moment["start_time"]))
+            end = float(fields.get("end_time", moment["end_time"]))
+            if duration and (start < 0 or end > duration + 0.5):
+                raise HTTPException(400, "timecodes hors de la vidéo")
+            if end - start < 1.0:
+                raise HTTPException(400, "le passage doit durer au moins 1 seconde")
+            if end - start > settings.clip_hard_max_s:
+                raise HTTPException(
+                    400, f"passage trop long (maximum {settings.clip_max_s:.0f} s)"
+                )
+        repo.update_moment(conn, moment_id, **fields)
+        return moment_out(repo.get_moment(conn, moment_id) or moment)
+
+    @app.get("/api/moments/{moment_id}/poster")
+    def moment_poster(moment_id: str, conn=Depends(get_conn)) -> Any:
+        moment = repo.get_moment(conn, moment_id)
+        if moment is None:
+            raise HTTPException(404, "passage introuvable")
+        project = require_project(conn, moment["project_id"])
+        path = settings.posters_cache_dir / f"{moment_id}.jpg"
+        if not path.is_file():
+            video = Path(project.get("source_path") or "")
+            if not video.is_file():
+                raise HTTPException(404, "vidéo source absente")
+            grab_poster(video, path, at=float(moment["start_time"]) + 0.2)
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+    # -------------------------------------------------------------------- clips
+    @app.post("/api/projects/{project_id}/clips", status_code=201)
+    def create_clip(
+        project_id: str, body: ClipCreate, conn=Depends(get_conn)
+    ) -> dict:
+        project = require_project(conn, project_id)
+        moment = repo.get_moment(conn, body.moment_id)
+        if moment is None or moment["project_id"] != project_id:
+            raise HTTPException(404, "passage introuvable dans ce projet")
+        style: dict[str, Any] = {
+            "subtitle_preset": settings.subtitle_preset,
+            "progress_bar": True,
+            "hook": moment["title"],
+            "watermark": "",
+        }
+        style.update(body.style or {})
+        clip = repo.create_clip(
+            conn,
+            project_id=project_id,
+            moment_id=moment["id"],
+            title=moment["title"],
+            start_time=float(moment["start_time"]),
+            end_time=float(moment["end_time"]),
+            aspect=body.aspect,
+            reframe=body.reframe,
+            style=style,
+        )
+        job = None
+        if body.auto_render:
+            jobs.cancel_for_clip(conn, clip["id"])
+            repo.update_clip(conn, clip["id"], status="queued")
+            job = jobs.enqueue(
+                conn,
+                kind="render",
+                project_id=project_id,
+                clip_id=clip["id"],
+                payload={"aspect": body.aspect, "reframe": body.reframe},
+            )
+        _ = project
+        return {"clip": clip_out(repo.get_clip(conn, clip["id"]) or clip), "job": job}
+
+    @app.get("/api/clips")
+    def all_clips(limit: int = 100, conn=Depends(get_conn)) -> dict:
+        return {"clips": [clip_out(item) for item in repo.list_all_clips(conn, limit)]}
+
+    @app.get("/api/clips/{clip_id}")
+    def get_clip(clip_id: str, conn=Depends(get_conn)) -> dict:
+        clip = require_clip(conn, clip_id)
+        project = require_project(conn, clip["project_id"])
+        job = jobs.active_job(conn, clip["project_id"])
+        return {
+            "clip": clip_out(clip),
+            "project": project_out(project),
+            "moments": [moment_out(item) for item in repo.list_moments(conn, clip["project_id"])],
+            "subtitles": repo.get_subtitles(conn, clip_id),
+            "job": job,
+        }
+
+    @app.patch("/api/clips/{clip_id}")
+    def patch_clip(clip_id: str, body: ClipPatch, conn=Depends(get_conn)) -> dict:
+        clip = require_clip(conn, clip_id)
+        fields = body.model_dump(exclude_unset=True, exclude_none=True)
+        if not fields:
+            return clip_out(clip)
+        start = float(fields.get("start_time", clip["start_time"]))
+        end = float(fields.get("end_time", clip["end_time"]))
+        if end <= start:
+            raise HTTPException(400, "la fin doit suivre le début")
+        if end - start < 1.0:
+            raise HTTPException(400, "le clip doit durer au moins 1 seconde")
+        if end - start > settings.clip_hard_max_s:
+            raise HTTPException(400, f"clip trop long (maximum {settings.clip_max_s:.0f} s)")
+        project = require_project(conn, clip["project_id"])
+        duration = float(project.get("duration") or 0)
+        if duration and end > duration + 0.5:
+            raise HTTPException(400, "la fin dépasse la vidéo")
+        repo.update_clip(conn, clip_id, **fields)
+        if clip["status"] != "rendering":
+            repo.update_clip(conn, clip_id, status="draft", error="")
+        return clip_out(repo.get_clip(conn, clip_id) or clip)
+
+    @app.post("/api/clips/{clip_id}/render")
+    def render_clip(clip_id: str, conn=Depends(get_conn)) -> dict:
+        clip = require_clip(conn, clip_id)
+        if clip["status"] == "rendering":
+            raise HTTPException(409, "ce clip est déjà en cours de rendu")
+        jobs.cancel_for_clip(conn, clip_id)
+        repo.update_clip(conn, clip_id, status="queued", error="")
+        job = jobs.enqueue(
+            conn,
+            kind="render",
+            project_id=clip["project_id"],
+            clip_id=clip_id,
+        )
+        return {"clip": clip_out(repo.get_clip(conn, clip_id) or clip), "job": job}
+
+    @app.delete("/api/clips/{clip_id}")
+    def delete_clip(clip_id: str, conn=Depends(get_conn)) -> dict:
+        clip = require_clip(conn, clip_id)
+        _unlink(clip.get("output_path"))
+        _unlink(clip.get("poster_path"))
+        _unlink(settings.clips_dir / f"{clip_id}.ass")
+        jobs.cancel_for_clip(conn, clip_id)
+        repo.delete_clip(conn, clip_id)
+        return {"ok": True}
+
+    @app.get("/api/clips/{clip_id}/file")
+    def clip_file(clip_id: str, request: Request, conn=Depends(get_conn)) -> Any:
+        clip = require_clip(conn, clip_id)
+        path = Path(clip.get("output_path") or "")
+        if clip["status"] != "ready" or not path.is_file():
+            raise HTTPException(404, "clip pas encore rendu")
+        return _range_response(path, request)
+
+    @app.get("/api/clips/{clip_id}/poster")
+    def clip_poster(clip_id: str, conn=Depends(get_conn)) -> Any:
+        clip = require_clip(conn, clip_id)
+        path = Path(clip.get("poster_path") or "")
+        if not path.is_file():
+            raise HTTPException(404, "aucune vignette")
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+    # ------------------------------------------------------------ build React
+    dist = _root() / "web" / "dist"
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str) -> Any:
+        if full_path.startswith("api/"):
+            raise HTTPException(404, "endpoint inconnu")
+        candidate = dist / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        index = dist / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+        return JSONResponse(
+            {
+                "detail": "interface non compilée",
+                "hint": "cd web && npm install && npm run build — ou `npm run dev` sur :5173",
+            }
+        )
+
+    return app
+
+
+def _version(tool: str) -> str:
+    try:
+        result = subprocess.run(
+            [tool, "-version"], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "absent"
+    first = (result.stdout or "").splitlines()
+    return first[0][:90] if first else (result.stderr or "inconnu")[:90]
+
+
+app = create_app()

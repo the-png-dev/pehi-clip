@@ -1,0 +1,222 @@
+"""Configuration de Pehi-Clip.
+
+Les valeurs de base viennent de `.env` (ou de l'environnement), mais la
+configuration IA peut être remplacée à chaud depuis l'interface et stockée en
+base (`app_settings`). `ai_config.resolve()` fait la fusion.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .errors import ConfigError
+
+# Contrats des fournisseurs d'IA. Tous parlent le protocole OpenAI
+# (`/chat/completions`) ; seuls l'URL, la clé et l'en-tête de session changent.
+AI_PROVIDERS: dict[str, dict[str, object]] = {
+    "opencode-go": {
+        "label": "OpenCode Go",
+        "base_url": "https://opencode.ai/inference/go/openai/v1",
+        "default_model": "deepseek-v4.1-flash",
+        "key_field": "opencode_api_key",
+        "key_required": True,
+        "session_header": True,
+        # OpenCode Go facture les tokens de raisonnement : `none` les annule.
+        "effort": "none",
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "base_url": "https://api.deepseek.com",
+        "default_model": "deepseek-chat",
+        "key_field": "deepseek_api_key",
+        "key_required": True,
+        "session_header": False,
+        "effort": None,
+    },
+    "custom": {
+        # N'importe quel endpoint qui parle `/chat/completions` : OpenRouter,
+        # Groq, Ollama, LM Studio, vLLM, etc.
+        "label": "Compatible OpenAI (URL libre)",
+        "base_url": "",
+        "default_model": "",
+        "key_field": "",
+        "key_required": False,
+        "session_header": False,
+        "effort": None,
+    },
+    "mock": {
+        "label": "Hors-ligne (démo)",
+        "base_url": "",
+        "default_model": "mock",
+        "key_field": "",
+        "key_required": False,
+        "session_header": False,
+        "effort": None,
+    },
+}
+
+# Grille de scoring du cahier des charges : le modèle note chaque critère,
+# c'est nous qui calculons le total pondéré.
+SCORE_WEIGHTS: dict[str, float] = {
+    "controverse": 20.0,
+    "emotion": 20.0,
+    "reaction": 20.0,
+    "originality": 15.0,
+    "autonomy": 15.0,
+    "informative": 10.0,
+}
+
+CATEGORIES = (
+    "controverse",
+    "emotion",
+    "pedagogie",
+    "anecdote",
+    "humour",
+    "reaction",
+    "autre",
+)
+
+
+@dataclass(frozen=True)
+class AiConfig:
+    """Paramètres résolus pour un appel modèle."""
+
+    provider: str
+    base_url: str
+    model: str
+    api_key: str
+    session_header: bool
+    effort: str | None
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    data_dir: Path = Path("data")
+    db_path: Path = Path("data/pehi.sqlite")
+
+    # Analyse
+    ai_provider: str = "opencode-go"
+    ai_model: str = ""
+    ai_base_url: str = ""
+    ai_api_key: str = ""
+    opencode_api_key: str = ""
+    deepseek_api_key: str = ""
+    opencode_session: str = ""
+    ai_timeout_s: float = 120.0
+    ai_retries: int = 2
+    ai_concurrency: int = 2
+    # Une requête batchée supplémentaire vérifie que chaque passage commence et
+    # finit au bon endroit ; désactivable pour économiser du temps et des tokens.
+    ai_completeness_pass: bool = True
+    window_chars: int = 6000
+    window_overlap_s: float = 90.0
+    max_moments: int = 12
+
+    # Transcription
+    whisper_model: str = "small"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
+    language: str = "fr"
+
+    # Sélection et montage
+    clip_min_s: float = 12.0
+    clip_max_s: float = 90.0
+    clip_margin_before_s: float = 0.35
+    clip_margin_after_s: float = 0.6
+    subtitle_preset: str = "impact"
+    font_family: str = "Helvetica Neue"
+    render_crf: int = 20
+    render_preset: str = "veryfast"
+    allow_url_import: bool = True
+
+    # ------------------------------------------------------------------ chemins
+    @property
+    def media_dir(self) -> Path:
+        return self.data_dir / "media"
+
+    @property
+    def clips_dir(self) -> Path:
+        return self.data_dir / "clips"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.data_dir / "cache"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.data_dir / "models"
+
+    @property
+    def transcripts_cache_dir(self) -> Path:
+        return self.cache_dir / "transcripts"
+
+    @property
+    def posters_cache_dir(self) -> Path:
+        return self.cache_dir / "posters"
+
+    @property
+    def clip_hard_max_s(self) -> float:
+        """Tolérance de l'API et du rendu pour finir proprement une phrase."""
+        return self.clip_max_s + 5.0
+
+    def ensure_dirs(self) -> None:
+        for path in (
+            self.data_dir,
+            self.media_dir,
+            self.clips_dir,
+            self.cache_dir,
+            self.models_dir,
+            self.transcripts_cache_dir,
+            self.posters_cache_dir,
+            self.db_path.parent,
+        ):
+            path.mkdir(parents=True, exist_ok=True)
+
+    # ---------------------------------------------------------------------- IA
+    def ai_configured(self) -> bool:
+        try:
+            self.ai()
+        except ConfigError:
+            return False
+        return True
+
+    def ai(self) -> AiConfig:
+        meta = AI_PROVIDERS.get(self.ai_provider)
+        if meta is None:
+            raise ConfigError(
+                f"fournisseur IA inconnu : {self.ai_provider!r} "
+                f"(attendu : {', '.join(AI_PROVIDERS)})"
+            )
+        if self.ai_provider == "mock":
+            return AiConfig("mock", "", "mock", "", False, None)
+        base_url = self.ai_base_url.strip() or str(meta["base_url"])
+        model = self.ai_model.strip() or str(meta["default_model"])
+        key_field = str(meta.get("key_field") or "")
+        key = self.ai_api_key.strip() or str(getattr(self, key_field, "") or "")
+        if not base_url:
+            raise ConfigError(
+                f"URL de base absente pour {self.ai_provider} (AI_BASE_URL)"
+            )
+        if not model:
+            raise ConfigError(f"modèle absent pour {self.ai_provider} (AI_MODEL)")
+        if bool(meta.get("key_required")) and not key:
+            raise ConfigError(
+                f"clé absente : {key_field.upper()} est requis pour {self.ai_provider}"
+            )
+        return AiConfig(
+            provider=self.ai_provider,
+            base_url=base_url,
+            model=model,
+            api_key=key,
+            session_header=bool(meta.get("session_header")),
+            effort=meta.get("effort"),  # type: ignore[arg-type]
+        )
+
+    def language_or_none(self) -> str | None:
+        return self.language.strip() or None

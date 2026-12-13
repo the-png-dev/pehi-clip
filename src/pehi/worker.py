@@ -1,0 +1,290 @@
+"""Worker : un travail à la fois, reprise après arrêt brutal.
+
+L'API et le worker partagent la même base SQLite. Le worker peut tourner dans
+le processus de l'API (fil de fond, pratique en local) ou séparément
+(`pehi work`), sans changer une ligne du pipeline.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from pathlib import Path
+
+from . import ai_config as ai_config_mod
+from . import jobs, repo
+from .config import Settings
+from .db import connect
+from .errors import PehiError
+from .models import Segment
+from .pipeline import analyze as analyze_mod
+from .pipeline import ingest as ingest_mod
+from .pipeline import render as render_mod
+from .pipeline import transcribe as transcribe_mod
+from .util import now_iso
+
+log = logging.getLogger("pehi.worker")
+
+INGEST_SHARE = 0.06
+TRANSCRIBE_SHARE = 0.64
+ANALYZE_SHARE = 0.30
+
+
+class Worker:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._connect()
+
+    def _connect(self) -> None:
+        self.conn = connect(self.settings.db_path, check_same_thread=False)
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # ------------------------------------------------------------------ outils
+    def _project_progress(self, project_id: str, ratio: float, stage: str) -> None:
+        repo.set_progress(self.conn, project_id, stage=stage, progress=ratio)
+
+    def _job_progress(self, job_id: str, ratio: float, stage: str, message: str = "") -> None:
+        jobs.update(
+            self.conn,
+            job_id,
+            stage=stage,
+            progress=ratio,
+            message=message or stage,
+        )
+
+    # ------------------------------------------------------------------ analyse
+    def run_analyze(self, job: dict) -> None:
+        project_id = job["project_id"]
+        project = repo.get_project(self.conn, project_id)
+        if project is None:
+            jobs.finish(self.conn, job["id"], status="failed", error="projet supprimé")
+            return
+
+        def ingest_progress(ratio: float, message: str) -> None:
+            mapped = ratio * INGEST_SHARE
+            repo.set_progress(
+                self.conn, project_id, status="processing", stage=message, progress=mapped
+            )
+            self._job_progress(job["id"], mapped, message)
+
+        def transcribe_progress(ratio: float, message: str) -> None:
+            mapped = INGEST_SHARE + ratio * TRANSCRIBE_SHARE
+            repo.set_progress(
+                self.conn, project_id, status="processing", stage=message, progress=mapped
+            )
+            self._job_progress(job["id"], mapped, message)
+
+        def analyze_progress(ratio: float, message: str) -> None:
+            mapped = INGEST_SHARE + TRANSCRIBE_SHARE + ratio * ANALYZE_SHARE
+            repo.set_progress(
+                self.conn, project_id, status="processing", stage=message, progress=mapped
+            )
+            self._job_progress(job["id"], mapped, message)
+
+        repo.set_progress(
+            self.conn, project_id, status="processing", stage="Import", progress=0.0, error=""
+        )
+        started = time.monotonic()
+        meta = ingest_mod.ingest(self.settings, project, on_progress=ingest_progress)
+        elapsed_ingest = time.monotonic() - started
+        repo.update_project(
+            self.conn,
+            project_id,
+            source_path=meta["video_path"],
+            audio_path=meta["audio_path"],
+            poster_path=meta["poster_path"],
+            duration=meta["duration"],
+            width=meta["width"],
+            height=meta["height"],
+            fps=meta["fps"],
+        )
+        project = repo.get_project(self.conn, project_id) or project
+
+        segments, detected = transcribe_mod.transcribe(
+            self.settings,
+            Path(meta["audio_path"]),
+            duration=float(meta["duration"]),
+            language=project.get("language") or None,
+            on_progress=transcribe_progress,
+        )
+        elapsed_transcribe = time.monotonic() - started - elapsed_ingest
+        repo.insert_segments(self.conn, project_id, segments)
+        repo.update_project(self.conn, project_id, transcript_lang=detected)
+
+        moments = analyze_mod.analyze(
+            self.settings,
+            project_title=project["title"],
+            segments=segments,
+            ai_config=ai_config_mod.resolve(self.settings, self.conn),
+            on_stage=lambda message: analyze_progress(0.0, message),
+            on_progress=analyze_progress,
+        )
+        repo.replace_moments(self.conn, project_id, moments)
+        repo.set_progress(
+            self.conn,
+            project_id,
+            status="ready",
+            stage=f"{len(moments)} passage(s) détecté(s)",
+            progress=1.0,
+            error="",
+        )
+        jobs.finish(self.conn, job["id"], status="done")
+        log.info(
+            "projet %s : %d passages · import %.1fs · transcription %.1fs · analyse %.1fs",
+            project_id,
+            len(moments),
+            elapsed_ingest,
+            elapsed_transcribe,
+            time.monotonic() - started - elapsed_ingest - elapsed_transcribe,
+        )
+
+    # ------------------------------------------------------------------- rendu
+    def run_render(self, job: dict) -> None:
+        clip = repo.get_clip(self.conn, job["clip_id"])
+        if clip is None:
+            jobs.finish(self.conn, job["id"], status="failed", error="clip supprimé")
+            return
+        project = repo.get_project(self.conn, clip["project_id"])
+        if project is None:
+            jobs.finish(self.conn, job["id"], status="failed", error="projet supprimé")
+            return
+
+        rows = repo.get_segments(self.conn, project["id"])
+        segments = [
+            Segment(
+                idx=row["idx"],
+                start=row["start_time"],
+                end=row["end_time"],
+                text=row["text"],
+                words=row["words"],
+                speaker_id=row.get("speaker_id") or "",
+            )
+            for row in rows
+        ]
+
+        repo.update_clip(self.conn, clip["id"], status="rendering", error="")
+        self._job_progress(job["id"], 0.0, "Rendu", "Préparation")
+
+        def progress(ratio: float, message: str) -> None:
+            self._job_progress(job["id"], ratio, message)
+
+        try:
+            result = render_mod.render_clip(
+                self.settings,
+                project=project,
+                clip=clip,
+                segments=segments,
+                on_progress=progress,
+            )
+        except Exception:
+            repo.update_clip(self.conn, clip["id"], status="failed")
+            raise
+
+        repo.update_clip(
+            self.conn,
+            clip["id"],
+            status="ready",
+            output_path=result["output_path"],
+            poster_path=result["poster_path"],
+            duration=result["duration"],
+            rendered_at=now_iso(),
+            error="",
+        )
+        repo.insert_subtitles(self.conn, clip["id"], result["subtitles"])
+        jobs.finish(self.conn, job["id"], status="done")
+        log.info("clip %s rendu en %.0f s", clip["id"], result["duration"])
+
+    # ------------------------------------------------------------------ boucle
+    def process(self, job: dict) -> None:
+        log.info("travail %s (%s) pour %s", job["id"], job["kind"], job["project_id"])
+        try:
+            if job["kind"] == "analyze":
+                self.run_analyze(job)
+            elif job["kind"] == "render":
+                self.run_render(job)
+            else:
+                jobs.finish(self.conn, job["id"], status="failed", error="type inconnu")
+        except PehiError as exc:
+            self._fail(job, str(exc))
+        except Exception as exc:  # ne jamais tuer le worker pour un clip
+            log.exception("travail %s : erreur inattendue", job["id"])
+            self._fail(job, f"erreur interne : {exc}")
+
+    def _fail(self, job: dict, message: str) -> None:
+        log.error("travail %s échoué : %s", job["id"], message)
+        jobs.finish(self.conn, job["id"], status="failed", error=message[:800])
+        # Un rendu qui échoue ne condamne pas l'analyse : le projet reste
+        # exploitable, seul le clip est marqué en échec.
+        if job["kind"] == "analyze":
+            repo.set_progress(
+                self.conn,
+                job["project_id"],
+                status="failed",
+                stage="Échec",
+                error=message[:800],
+            )
+        if job.get("clip_id"):
+            repo.update_clip(self.conn, job["clip_id"], status="failed", error=message[:800])
+
+    def run_once(self) -> bool:
+        job = jobs.claim(self.conn)
+        if job is None:
+            return False
+        self.process(job)
+        return True
+
+    def run_forever(self, *, stop: threading.Event | None = None, poll: float = 1.2) -> None:
+        jobs.fail_stale(self.conn)
+        log.info("worker prêt (base %s)", self.settings.db_path)
+        while stop is None or not stop.is_set():
+            if not self.run_once():
+                time.sleep(poll)
+
+
+def start_worker_thread(settings: Settings) -> tuple[threading.Thread, threading.Event]:
+    stop = threading.Event()
+
+    def target() -> None:
+        worker = Worker(settings)
+        try:
+            worker.run_forever(stop=stop)
+        finally:
+            worker.close()
+
+    thread = threading.Thread(target=target, name="pehi-worker", daemon=True)
+    thread.start()
+    return thread, stop
+
+
+def process_until_done(
+    settings: Settings, *, job_id: str, timeout: float = 4 * 3600
+) -> dict:
+    """Exécute les travaux d'un projet dans le processus courant (CLI, tests)."""
+    worker = Worker(settings)
+    started = time.monotonic()
+    try:
+        while time.monotonic() - started < timeout:
+            job = jobs.get_job(worker.conn, job_id)
+            if job and job["status"] in ("done", "failed", "cancelled"):
+                return job
+            if not worker.run_once():
+                time.sleep(0.2)
+        raise TimeoutError("le pipeline n'a pas terminé dans le délai imparti")
+    finally:
+        worker.close()
+
+
+def run_job_now(settings: Settings, job_id: str) -> dict:
+    """Utile aux tests : exécute un travail précis sans passer par la boucle."""
+    worker = Worker(settings)
+    try:
+        job = jobs.claim_by_id(worker.conn, job_id)
+        if job is None:
+            raise PehiError("travail introuvable ou déjà pris")
+        worker.process(job)
+        return jobs.get_job(worker.conn, job_id) or job
+    finally:
+        worker.close()
