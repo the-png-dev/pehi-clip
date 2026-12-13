@@ -275,3 +275,4 @@ make check   # ruff + pytest + typecheck React
 Si tu publies une version modifiée, garde l'avis de copyright d'origine (et, par
 courtoisie, un lien vers ce dépôt).
 # pehi-clip
+# pehi-clip
