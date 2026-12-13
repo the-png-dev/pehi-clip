@@ -1,0 +1,277 @@
+# 🎬 Pehi-Clip
+
+[![Licence : MIT](https://img.shields.io/badge/licence-MIT-brightgreen?style=flat-square)](LICENSE)
+[![Open source](https://img.shields.io/badge/open%20source-oui-blue?style=flat-square)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab?style=flat-square)](pyproject.toml)
+
+**Transformer des lives, podcasts et interviews en clips courts — sans couper au hasard.**
+
+**Pehi-Clip est un projet open source, publié sous licence MIT.** Il ne découpe
+pas une vidéo en tranches de trente secondes : il transcrit, comprend ce qui se
+dit, repère les passages qui tiennent debout, vérifie les citations, puis
+construit des clips verticaux sous-titrés. L'utilisateur garde la main : il
+choisit les passages, ajuste les coupes, lance le rendu.
+
+> La valeur ne réside pas dans la capacité à couper une vidéo. Elle réside dans
+> la capacité à savoir quelles parties méritent d'être coupées.
+
+## Ce qui est livré
+
+- Import **fichier** ou **lien** (yt-dlp), métadonnées ffprobe, audio 16 kHz.
+- Transcription locale **faster-whisper** avec horodatage mot par mot et cache.
+- Analyse **DeepSeek via OpenCode Go** en deux passes (blocs chevauchants, puis
+  classement global), avec citations verbatim vérifiées.
+- Scoring pondéré sur six critères, calculé côté serveur.
+- Coupes **ancrées sur les phrases**, marges contextuelles, durée contrôlée.
+- Montage ffmpeg : 9:16 / 1:1 / 16:9 / 4:5, recadrage visage (OpenCV), fond flou
+  en repli, sous-titres ASS mot par mot, accroche, watermark, barre de progression.
+- Interface React : tableau de bord, import, cartes de passages, éditeur, réglages.
+- API FastAPI asynchrone (table `jobs` + worker) et CLI Typer équivalente.
+- Mode `mock` déterministe : tout le pipeline fonctionne sans clé IA.
+
+## Démarrage
+
+Prérequis : **Python 3.12+**, [uv](https://docs.astral.sh/uv/), **ffmpeg 7** avec
+libass/drawtext, **Node 20+**, ~2 Go libres (modèle Whisper + node_modules).
+
+```bash
+cp .env.example .env          # renseigne OPENCODE_API_KEY
+make setup                    # uv sync + npm install
+make build                    # compile l'interface
+uv run pehi serve             # http://127.0.0.1:8720
+```
+
+En développement, deux terminaux :
+
+```bash
+uv run pehi serve             # API + worker sur :8720
+cd web && npm run dev         # interface sur :5173 (proxy /api)
+```
+
+Premier lancement : Whisper télécharge le modèle `small` (~480 Mo) au moment de
+la première transcription. Le cache évite de recommencer.
+
+## Le pipeline
+
+### 1. Import
+
+Le fichier original n'est **jamais déplacé** : un lien symbolique est créé dans
+`data/media/<projet>/`. Un import par lien passe par yt-dlp (1080p max, pas de
+playlist). ffprobe récupère durée, dimensions, fps ; l'audio est extrait en PCM
+16 kHz mono.
+
+### 2. Transcription
+
+`faster-whisper` en local, VAD activé, `word_timestamps=True`. Chaque segment
+porte son texte, ses bornes et ses mots. Le résultat est mis en cache par
+empreinte du fichier + modèle + langue.
+
+### 3. Compréhension
+
+Une vidéo de quatre heures ne part jamais en un seul appel :
+
+1. **Fenêtrage** : blocs d'environ 6 000 caractères, 90 s de recouvrement.
+2. **Passe locale** : le modèle renvoie des candidats JSON avec une citation
+   verbatim et une note 0-10 par critère.
+3. **Garde-fou** : une citation absente du texte du bloc est rejetée. Les
+   timecodes ne viennent pas du modèle, ils viennent des segments retrouvés.
+4. **Passe globale** : déduplication, classement, réécriture des titres.
+5. **Score calculé par nous** (jamais par le modèle) :
+
+| Critère | Pondération |
+|---|---:|
+| Potentiel de controverse | 20 |
+| Intensité émotionnelle | 20 |
+| Capacité à susciter des réactions | 20 |
+| Originalité / surprise | 15 |
+| Autonomie du passage | 15 |
+| Valeur informative | 10 |
+
+### 4. Sélection
+
+La citation est localisée dans la transcription, puis les bornes sont ajustées :
+début de phrase, fin de phrase, 0,35 s avant et 0,6 s après, sans empiéter sur le
+segment voisin. Si le passage n'est pas autonome, on étend d'un segment avant et
+après. La durée maximale (90 s par défaut) est une contrainte ferme ; la durée
+minimale (12 s) évite les clips trop courts.
+
+### 5. Montage
+
+Une seule passe ffmpeg par clip :
+
+- **Cadrage** : détection de visage OpenCV sur des images échantillonnées,
+  trajectoire médiane lissée, crop 9:16. Si les visages sont trop rares ou
+  incohérents (moins de 40 % des images), l'image entière reste visible sur un
+  fond flou : on ne fabrique pas un crop à partir d'un point de détection douteux.
+- **Sous-titres ASS** : 1-3 mots par ligne, mot prononcé surligné, marges de
+  sécurité, trois presets (`impact`, `clean`, `punch`).
+- **Habillage** : accroche en haut pendant 4 s, watermark optionnel, barre de
+  progression.
+- **Export** : H.264 yuv420p, AAC 160 k, `loudnorm` -16 LUFS, `+faststart`,
+  1080×1920 (ou 1080×1080 / 1920×1080 / 1080×1350).
+
+## Interface
+
+![Tableau de bord](docs/screenshots/tableau-de-bord.png)
+![Passages détectés](docs/screenshots/passages.png)
+![Éditeur de clip](docs/screenshots/editeur.png)
+
+| Écran | Rôle |
+|---|---|
+| **Tableau de bord** | Stats, projets récents, état des traitements |
+| **Nouveau projet** | Dépôt de fichier ou lien, titre, langue |
+| **Projet** | Progression, cartes de passages (score, catégorie, citation, justification), filtre, transcription, clips |
+| **Éditeur** | Points de coupe, format, cadrage, preset de sous-titres, accroche, watermark, rendu, téléchargement |
+| **Réglages** | IA, Whisper, montage, diagnostic, commandes |
+
+## CLI
+
+```bash
+uv run pehi analyze <fichier-ou-url>        # pipeline complet
+uv run pehi analyze <vidéo> --mock          # sans IA (heuristique locale)
+uv run pehi list                            # projets
+uv run pehi show <projet>                   # passages + clips
+uv run pehi render <projet> --all --aspect 9:16
+uv run pehi clips
+uv run pehi doctor                          # ffmpeg, IA, Whisper, disque
+uv run pehi clean [--all]                   # caches (et médias)
+```
+
+## Configuration (`.env`)
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `AI_PROVIDER` | `opencode-go` | `opencode-go`, `deepseek` ou `mock` |
+| `AI_MODEL` | `deepseek-v4.1-flash` | modèle du fournisseur |
+| `OPENCODE_API_KEY` | — | clé OpenCode Go |
+| `DEEPSEEK_API_KEY` | — | clé DeepSeek directe |
+| `OPENCODE_SESSION` | dérivée | en-tête `x-opencode-session` |
+| `WHISPER_MODEL` | `small` | `tiny`, `base`, `small`, `medium` |
+| `WHISPER_DEVICE` | `cpu` | `cpu` ou `mps` (expérimental, ~2× sur M1) |
+| `WHISPER_COMPUTE_TYPE` | `int8` | quantification CTranslate2 |
+| `LANGUAGE` | `fr` | langue parlée ; vide = auto |
+| `WINDOW_CHARS` / `WINDOW_OVERLAP_S` | 6000 / 90 | découpage de l'analyse |
+| `MAX_MOMENTS` | 12 | passages conservés |
+| `CLIP_MIN_S` / `CLIP_MAX_S` | 12 / 90 | bornes de durée |
+| `SUBTITLE_PRESET` | `impact` | style par défaut |
+| `FONT_FAMILY` | `Helvetica Neue` | police libass |
+| `DATA_DIR` / `DB_PATH` | `data` / `data/pehi.sqlite` | stockage local |
+
+OpenCode Go exige l'en-tête `x-opencode-session` (sans lui : `400
+MissingSessionID`) et facture les tokens de raisonnement. Le client envoie
+`reasoning_effort: "none"` et rejoue sans ce levier si le serveur le refuse.
+
+## Architecture du code
+
+```
+src/pehi/
+├─ api.py            FastAPI, streaming Range, service du build React
+├─ cli.py            commandes Typer/Rich
+├─ config.py         Settings (pydantic-settings) + contrats fournisseurs
+├─ db.py             schéma SQLite idempotent (WAL)
+├─ repo.py           accès projets / segments / passages / clips
+├─ jobs.py           file de travaux atomique
+├─ worker.py         exécution des jobs, états, reprise
+├─ models.py         modèles Pydantic (segment, critères, passage)
+├─ ai/
+│  ├─ client.py      OpenAI-compatible : OpenCode Go, DeepSeek
+│  └─ mock.py        analyse heuristique hors-ligne
+└─ pipeline/
+   ├─ ingest.py      ffprobe, yt-dlp, audio, poster
+   ├─ transcribe.py  faster-whisper + cache
+   ├─ prompts.py     prompts FR, schéma JSON, grille
+   ├─ analyze.py     fenêtres, passes locales/globale
+   ├─ select.py      ancrage des citations, marges, déduplication
+   ├─ reframe.py     détection visage, plan de crop
+   ├─ subtitles.py   ASS mot par mot, accroche, watermark
+   └─ render.py      graphe ffmpeg et rendu
+web/src/             React 19 + TypeScript + Tailwind 4
+```
+
+Le worker peut tourner dans le processus de l'API (fil de fond) ou séparément
+(`pehi work`). Remplacer SQLite par une vraie file (Redis/Celery) ne touche ni
+les moteurs ni l'API : seule la table `jobs` change d'implémentation.
+
+## Tests
+
+```bash
+uv run ruff check .
+uv run pytest                 # 52 tests, dont trois rendus MP4 réels
+cd web && npm run build       # typecheck + build
+```
+
+Les tests couvrent : localisation des citations, durée et marges, déduplication,
+fenêtrage, parsing tolérant des réponses du modèle, contrat OpenCode Go, ASS,
+placement des mots, import (sans déplacement du fichier), cycle des jobs,
+pipeline worker complet (transcription simulée), échec de rendu non fatal, API et
+streaming Range, cadrage (visage stable, détections incohérentes, crop mobile
+sans virgule dans l'expression ffmpeg), et trois rendus verticaux vérifiés à
+ffprobe.
+
+## Mesures sur cette machine (M1, 8 cœurs, 16 Go)
+
+| Étape | Mesure |
+|---|---|
+| Whisper `small` int8, VAD, mots horodatés | 53 s d'audio en **11,1 s** (~4,8× temps réel) |
+| Chargement du modèle déjà en cache | 1,5 s |
+| Analyse DeepSeek (1 fenêtre + sélection) | ~10 s, 1 requête |
+| Rendu 1080×1920 d'un clip de 28 s (veryfast, fond flou) | **11,7 s** |
+| Poids du modèle Whisper sur disque | 464 Mo |
+
+Extrapolation : un live de 4 h demande ~50 min de transcription sur ce Mac, plus
+quelques minutes d'analyse et de rendu.
+
+## Limites connues
+
+- **Pas de diarisation** : `speaker_id` existe mais reste vide (pyannote
+  demanderait un token Hugging Face et ~1 Go de modèles). Le recadrage suit le
+  visage dominant, pas « qui parle ».
+- **Trajectoire de recadrage linéaire** entre le début et la fin du clip, et
+  seulement quand la détection est fiable. En dessous de 40 % d'images avec un
+  visage cohérent, le rendu passe en fond flou. Un locuteur qui va et vient n'est
+  pas suivi image par image.
+- **Sous-titres non éditables** dans l'interface : ils sont générés, affichés et
+  brûlés ; leur correction manuelle est la prochaine étape.
+- **Import par lien** : uniquement du contenu dont tu as les droits ; la source
+  doit rester accessible pendant le traitement.
+- **Vitesse** : Whisper `small` sur ce Mac M1 traite environ cinq fois le temps
+  réel (mesuré : 53 s en 11 s). Un live de 4 h demande ~50 min de transcription.
+- **Disque** : le modèle Whisper et les clips s'accumulent ; `pehi clean --all`
+  nettoie les médias sans toucher à la base.
+
+## Dépannage
+
+| Symptôme | Piste |
+|---|---|
+| `MissingSessionID` | `OPENCODE_API_KEY` absente ou mauvais fournisseur |
+| `clé refusée (401/403)` | clé OpenCode Go invalide ou forfait inactif |
+| `Insufficient Balance` | compte DeepSeek direct sans solde → repasser en `opencode-go` |
+| Analyse vide | passe en `--mock` pour vérifier le reste du pipeline |
+| Rendu très lent | `preset`/`crf` dans `.env`, ou clip trop long |
+| Téléchargement Whisper bloqué | relance avec `HF_HUB_DISABLE_XET=1` (le CDN simple passe mieux que Xet sur certains réseaux) |
+| `transcription échouée : metadata_errors` | PyAV 19 a retiré l'argument ; le projet épingle `av<17` |
+| `espace disque insuffisant` | `uv run pehi clean --all` |
+
+## Open source et contributions
+
+Pehi-Clip est un **logiciel open source** distribué sous **licence MIT** — voir
+[LICENSE](LICENSE). Concrètement, tu peux :
+
+- l'utiliser sans limite, y compris pour des projets commerciaux ;
+- le modifier et le redistribuer ;
+- l'auto-héberger, sans dépendre d'un service tiers.
+
+Seule condition : conserver l'avis de copyright et la permission dans les copies
+ou parties substantielles du logiciel.
+
+Les contributions sont bienvenues : bug, idée, amélioration du pipeline ou de
+l'interface. Ouvre une issue pour en discuter, puis une pull request. Avant
+d'envoyer :
+
+```bash
+make check   # ruff + pytest + typecheck React
+```
+
+Si tu publies une version modifiée, garde l'avis de copyright d'origine (et, par
+courtoisie, un lien vers ce dépôt).
+# pehi-clip
