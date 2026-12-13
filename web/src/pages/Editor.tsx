@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Loader2,
   Palette,
@@ -9,11 +11,12 @@ import {
   Trash2,
   Wand2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { CategoryBadge } from "../components/CategoryBadge";
 import { ErrorBox, PageHeader } from "../components/PageHeader";
+import { PublishPanel } from "../components/PublishPanel";
 import { ScoreRing } from "../components/ScoreRing";
 import { StatusPill } from "../components/StatusPill";
 import { SubtitlePreview } from "../components/SubtitlePreview";
@@ -24,6 +27,7 @@ import { Field, Input } from "../components/ui/input";
 import { Progress, Skeleton } from "../components/ui/progress";
 import { Segmented } from "../components/ui/segmented";
 import { Select } from "../components/ui/select";
+import { Stepper } from "../components/ui/stepper";
 import { Switch } from "../components/ui/switch";
 import {
   api,
@@ -33,7 +37,7 @@ import {
   type SubtitlePreset,
 } from "../lib/api";
 import { cn } from "../lib/cn";
-import { clock, duration } from "../lib/format";
+import { clock, duration, relativeDate } from "../lib/format";
 
 interface Draft {
   title: string;
@@ -54,6 +58,16 @@ interface Draft {
   watermark: string;
   progressBar: boolean;
 }
+
+const STEPS = [
+  { id: "montage", label: "Montage" },
+  { id: "subtitles", label: "Sous-titres" },
+  { id: "overlay", label: "Habillage" },
+  { id: "render", label: "Rendu" },
+  { id: "publish", label: "Publier" },
+] as const;
+
+type StepId = (typeof STEPS)[number]["id"];
 
 const ANIMATIONS: Record<string, string> = {
   none: "Fixe",
@@ -207,12 +221,45 @@ function payload(draft: Draft, settings: AppSettings) {
   };
 }
 
+function StepPanel({
+  id,
+  active,
+  children,
+}: {
+  id: StepId;
+  active: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      role="tabpanel"
+      id={`step-panel-${id}`}
+      aria-labelledby={`step-tab-${id}`}
+      hidden={!active}
+      className={active ? "animate-step space-y-5" : "space-y-5"}
+    >
+      {children}
+    </div>
+  );
+}
+
+function StepHeader({ title, hint }: { title: string; hint: string }) {
+  return (
+    <div>
+      <h2 className="font-display text-[24px] leading-none">{title}</h2>
+      <p className="mt-2 text-[11px] leading-relaxed text-dim">{hint}</p>
+    </div>
+  );
+}
+
 export default function Editor() {
   const { projectId = "", clipId = "" } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const stepBodyRef = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<{ clipId: string; draft: Draft } | null>(null);
+  const [step, setStep] = useState<StepId>("montage");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -236,6 +283,10 @@ export default function Editor() {
       setSaved(false);
     }
   }, [query.data, settings.data, clipId, state?.clipId]);
+
+  useEffect(() => {
+    stepBodyRef.current?.scrollTo({ top: 0 });
+  }, [step]);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["clip", clipId] });
@@ -327,6 +378,9 @@ export default function Editor() {
     JSON.stringify(payload(draft, settings.data)) !==
       JSON.stringify(payload(fromClip(clip, settings.data), settings.data));
   const moment = data.moments.find((item) => item.id === clip.moment_id);
+  const stepIndex = STEPS.findIndex((item) => item.id === step);
+  const goTo = (position: number) =>
+    setStep(STEPS[Math.max(0, Math.min(STEPS.length - 1, position))].id);
 
   const playSegment = () => {
     const video = videoRef.current;
@@ -390,7 +444,7 @@ export default function Editor() {
         />
       ) : null}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.9fr)]">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(390px,1fr)] lg:items-start">
         <section className="space-y-4">
           <div className="panel overflow-hidden">
             <div className="relative flex justify-center bg-ink p-3">
@@ -442,38 +496,7 @@ export default function Editor() {
                   ? "Aperçu du rendu MP4"
                   : `Source limitée à ${clock(draft.start)} – ${clock(draft.end)}`}
               </span>
-              {dirty ? (
-                <span className="ml-auto text-[10.5px] text-amber">Modifications non rendues</span>
-              ) : saved ? (
-                <span className="ml-auto text-[10.5px] text-mint">Réglages enregistrés</span>
-              ) : null}
             </div>
-          </div>
-
-          <div className="panel p-5">
-            <div className="flex items-center justify-between gap-3">
-              <p className="eyebrow">Points de coupe</p>
-              <span className="text-[10px] text-dim">
-                max {settings.data.clip_max_s.toFixed(0)} s
-              </span>
-            </div>
-            <p className="mt-1 text-[11px] text-dim">Ajuste le début et la fin, puis rends.</p>
-            <div className="mt-4">
-              <TrimBar
-                total={project.duration}
-                start={draft.start}
-                end={draft.end}
-                maxDuration={settings.data.clip_max_s}
-                onChange={(start, end) => update({ start, end })}
-              />
-            </div>
-            {tooShort || tooLong ? (
-              <p className="mt-3 text-[11px] text-coral">
-                {tooShort
-                  ? "Le clip doit durer au moins une seconde."
-                  : `Le clip dépasse la durée maximale de ${settings.data.clip_max_s.toFixed(0)} s.`}
-              </p>
-            ) : null}
           </div>
 
           <div className="panel p-5">
@@ -508,341 +531,540 @@ export default function Editor() {
           </div>
         </section>
 
-        <aside className="space-y-4">
-          <div className="panel p-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="eyebrow">Sous-titres dynamiques</p>
-                <p className="mt-1 text-[11px] leading-relaxed text-dim">
-                  Le mot prononcé prend vie : pop, halo, karaoké. Le style est gravé au rendu.
-                </p>
-              </div>
-              {moment ? <ScoreRing score={moment.score} size={46} stroke={3} /> : null}
-            </div>
-
-            <SubtitlePreview
-              className="mt-4 h-44 w-full"
-              animation={draft.animation}
-              highlight={draft.highlight}
-              position={draft.position}
-              uppercase={draft.uppercase}
-              size={sizeFor(settings.data, draft)}
-              primary={preset.colors.primary}
-              active={draft.accent}
-              halo={haloFor(preset, draft.accent)}
-              outline={preset.colors.outline}
-              bold={preset.bold}
-            />
-
-            <div className="mt-4 grid grid-cols-3 gap-1.5">
-              {(settings.data.subtitle_presets_detail ?? []).map((item) => {
-                const selected = item.id === draft.preset;
-                return (
+        <aside>
+          <div className="panel flex flex-col overflow-hidden lg:h-[calc(100dvh-3rem)] lg:min-h-[520px]">
+            <div className="border-b border-line-soft px-4 pb-3.5 pt-4">
+              <div className="flex items-center justify-between gap-3">
+                <p className="eyebrow">Réglages du clip</p>
+                <div className="flex items-center gap-0.5">
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => choosePreset(item.id)}
-                    className={cn(
-                      "rounded-lg border px-2 py-2 text-left transition-colors",
-                      selected
-                        ? "border-amber/50 bg-amber-soft"
-                        : "border-line bg-ink/40 hover:border-[#3a3a44] hover:bg-raised/60",
-                    )}
-                    aria-pressed={selected}
+                    onClick={() => goTo(stepIndex - 1)}
+                    disabled={stepIndex === 0}
+                    aria-label="Étape précédente"
+                    className="grid h-6 w-6 place-items-center rounded-full text-dim transition-colors hover:text-text disabled:opacity-30 disabled:hover:text-dim"
                   >
-                    <span className="block truncate text-[11px] font-medium text-text">
-                      {item.label}
-                    </span>
-                    <span className="mt-0.5 block truncate text-[9px] text-dim">
-                      {item.description}
-                    </span>
-                    <span className="mt-1.5 flex gap-1">
-                      <i
-                        className="h-1.5 w-4 rounded-full"
-                        style={{ background: item.colors.primary }}
-                      />
-                      <i
-                        className="h-1.5 w-4 rounded-full"
-                        style={{ background: item.colors.active }}
-                      />
-                    </span>
+                    <ChevronLeft size={13} />
                   </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-5 space-y-3.5">
-              <div className="space-y-2">
-                <span className="text-[12.5px] font-medium text-text/90">Animation</span>
-                <Segmented
-                  value={draft.animation}
-                  onChange={(value) => update({ animation: value })}
-                  columns={3}
-                  options={(settings.data.subtitle_animations ?? []).map((value) => ({
-                    value,
-                    label: ANIMATIONS[value] ?? value,
-                  }))}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <span className="text-[12.5px] font-medium text-text/90">Surlignage</span>
-                <Segmented
-                  value={draft.highlight}
-                  onChange={(value) => update({ highlight: value })}
-                  columns={2}
-                  options={(settings.data.subtitle_highlights ?? []).map((value) => ({
-                    value,
-                    label: HIGHLIGHTS[value] ?? value,
-                  }))}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <span className="text-[12.5px] font-medium text-text/90">Position à l'écran</span>
-                <Segmented
-                  value={draft.position}
-                  onChange={(value) => update({ position: value })}
-                  columns={3}
-                  options={(settings.data.subtitle_positions ?? []).map((value) => ({
-                    value,
-                    label: POSITIONS[value] ?? value,
-                  }))}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <span className="text-[12.5px] font-medium text-text/90">Mots par ligne</span>
-                <Segmented
-                  value={String(draft.maxWords)}
-                  onChange={(value) => update({ maxWords: Number(value) })}
-                  columns={4}
-                  options={[2, 3, 4, 5].map((value) => ({
-                    value: String(value),
-                    label: String(value),
-                  }))}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <span className="text-[12.5px] font-medium text-text/90">Taille</span>
-                <Segmented
-                  value={draft.sizeTier}
-                  onChange={(value) => update({ sizeTier: value as SizeTier })}
-                  columns={3}
-                  options={[
-                    { value: "compact", label: "Compact" },
-                    { value: "standard", label: "Standard" },
-                    { value: "large", label: "Large" },
-                  ]}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <span className="text-[12.5px] font-medium text-text/90">Teinte d'accent</span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {ACCENTS.map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      onClick={() => update({ accent: color })}
-                      aria-label={`Couleur ${color}`}
-                      aria-pressed={draft.accent.toLowerCase() === color.toLowerCase()}
-                      className={cn(
-                        "h-6 w-6 rounded-full border transition-transform hover:scale-110",
-                        draft.accent.toLowerCase() === color.toLowerCase()
-                          ? "border-white/80 ring-2 ring-white/20"
-                          : "border-white/10",
-                      )}
-                      style={{ background: color }}
-                    />
-                  ))}
-                  <label className="relative ml-auto flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-ink/50 px-2 text-[10px] text-dim transition-colors hover:text-muted">
-                    <Palette size={12} />
-                    Perso
-                    <input
-                      type="color"
-                      value={draft.accent}
-                      onChange={(event) => update({ accent: event.target.value })}
-                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                      aria-label="Couleur personnalisée"
-                    />
-                  </label>
+                  <span className="mono-num px-1 text-[9.5px] text-dim">
+                    {String(stepIndex + 1).padStart(2, "0")} /{" "}
+                    {String(STEPS.length).padStart(2, "0")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => goTo(stepIndex + 1)}
+                    disabled={stepIndex === STEPS.length - 1}
+                    aria-label="Étape suivante"
+                    className="grid h-6 w-6 place-items-center rounded-full text-dim transition-colors hover:text-text disabled:opacity-30 disabled:hover:text-dim"
+                  >
+                    <ChevronRight size={13} />
+                  </button>
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 items-center gap-x-3 gap-y-2 border-t border-line-soft pt-3.5">
-                <Switch
-                  checked={draft.uppercase}
-                  onCheckedChange={(checked) => update({ uppercase: checked })}
-                  label="Majuscules"
-                />
-                <Switch
-                  checked={draft.emphasis}
-                  onCheckedChange={(checked) => update({ emphasis: checked })}
-                  label="Mots forts"
-                />
-              </div>
-              <p className="text-[10px] leading-relaxed text-dim">
-                « Mots forts » agrandit les mots déjà insistants (capitales, nombres,
-                ponctuation). Le karaoké ignore les couleurs alternées du preset.
-              </p>
-            </div>
-          </div>
-
-          <div className="panel p-5">
-            <div>
-              <p className="eyebrow">Montage</p>
-              <p className="mt-1 text-[11px] text-dim">Appliqués au prochain rendu.</p>
-            </div>
-
-            <div className="mt-4 space-y-4">
-              <Field label="Titre du clip">
-                <Input
-                  value={draft.title}
-                  onChange={(event) => {
-                    const title = event.target.value;
-                    update(
-                      draft.hook === draft.title ? { title, hook: title } : { title },
-                    );
-                  }}
-                />
-              </Field>
-
-              <div className="space-y-2">
-                <span className="text-[13px] font-medium text-text/90">Format</span>
-                <Segmented
-                  value={draft.aspect}
-                  onChange={(value) => update({ aspect: value })}
-                  options={[
-                    { value: "9:16", label: "9:16" },
-                    { value: "1:1", label: "1:1" },
-                    { value: "16:9", label: "16:9" },
-                    { value: "4:5", label: "4:5" },
-                  ]}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <span className="text-[13px] font-medium text-text/90">Cadrage</span>
-                <Select
-                  value={draft.reframe}
-                  onValueChange={(value) => update({ reframe: value })}
-                  options={Object.entries(REFRAMES).map(([value, label]) => ({ value, label }))}
-                  ariaLabel="Mode de cadrage"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="panel p-5">
-            <div>
-              <p className="eyebrow">Habillage</p>
-              <p className="mt-1 text-[11px] text-dim">
-                Accroche, signature et repère de progression.
-              </p>
-            </div>
-
-            <div className="mt-4 space-y-4">
-              <Field label="Accroche affichée" hint="4 s en haut">
-                <Input
-                  value={draft.hook}
-                  placeholder={draft.title}
-                  onChange={(event) => update({ hook: event.target.value })}
-                />
-              </Field>
-
-              <Field label="Watermark" hint="optionnel">
-                <Input
-                  value={draft.watermark}
-                  placeholder="@toncompte"
-                  onChange={(event) => update({ watermark: event.target.value })}
-                />
-              </Field>
-
-              <Switch
-                checked={draft.progressBar}
-                onCheckedChange={(checked) => update({ progressBar: checked })}
-                label="Barre de progression"
+              <Stepper
+                className="mt-3"
+                steps={STEPS.map((item) => ({
+                  id: item.id,
+                  label: item.label,
+                  badge:
+                    item.id === "render" ? (
+                      rendering ? (
+                        <span className="animate-pulse-soft h-1.5 w-1.5 rounded-full bg-amber" />
+                      ) : ready ? (
+                        <span className="h-1.5 w-1.5 rounded-full bg-mint" />
+                      ) : undefined
+                    ) : undefined,
+                }))}
+                value={step}
+                onChange={(id) => setStep(id as StepId)}
+                label="Étapes du clip"
               />
             </div>
-          </div>
 
-          <div className="panel p-5">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="eyebrow">Rendu</p>
-                <p className="mt-1 text-[11px] text-dim">
-                  H.264 + AAC · 1080p · faststart
+            <div
+              ref={stepBodyRef}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 [scrollbar-gutter:stable]"
+            >
+              <StepPanel id="montage" active={step === "montage"}>
+                <StepHeader
+                  title="Montage"
+                  hint="Points de coupe, titre et cadrage. Tout s'applique au prochain rendu."
+                />
+
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[12.5px] font-medium text-text/90">
+                      Points de coupe
+                    </span>
+                    <span className="mono-num text-[10px] text-dim">
+                      max {settings.data.clip_max_s.toFixed(0)} s
+                    </span>
+                  </div>
+                  <div className="mt-3">
+                    <TrimBar
+                      total={project.duration}
+                      start={draft.start}
+                      end={draft.end}
+                      maxDuration={settings.data.clip_max_s}
+                      onChange={(start, end) => update({ start, end })}
+                    />
+                  </div>
+                  {tooShort || tooLong ? (
+                    <p className="mt-2 text-[11px] leading-relaxed text-coral">
+                      {tooShort
+                        ? "Le clip doit durer au moins une seconde."
+                        : `Le clip dépasse la durée maximale de ${settings.data.clip_max_s.toFixed(0)} s.`}
+                    </p>
+                  ) : null}
+                </div>
+
+                <Field label="Titre du clip">
+                  <Input
+                    value={draft.title}
+                    onChange={(event) => {
+                      const title = event.target.value;
+                      update(
+                        draft.hook === draft.title ? { title, hook: title } : { title },
+                      );
+                    }}
+                  />
+                </Field>
+
+                <div className="space-y-2">
+                  <span className="text-[12.5px] font-medium text-text/90">Format</span>
+                  <Segmented
+                    value={draft.aspect}
+                    onChange={(value) => update({ aspect: value })}
+                    options={[
+                      { value: "9:16", label: "9:16" },
+                      { value: "1:1", label: "1:1" },
+                      { value: "16:9", label: "16:9" },
+                      { value: "4:5", label: "4:5" },
+                    ]}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-[12.5px] font-medium text-text/90">Cadrage</span>
+                  <Select
+                    value={draft.reframe}
+                    onValueChange={(value) => update({ reframe: value })}
+                    options={Object.entries(REFRAMES).map(([value, label]) => ({
+                      value,
+                      label,
+                    }))}
+                    ariaLabel="Mode de cadrage"
+                  />
+                </div>
+
+                {moment ? (
+                  <div className="rounded-xl border border-line-soft bg-ink/40 p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="eyebrow">Passage d'origine</p>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <CategoryBadge category={moment.category} />
+                          <span className="mono-num text-[9.5px] text-dim">
+                            {moment.start_clock} – {moment.end_clock}
+                          </span>
+                        </div>
+                      </div>
+                      <ScoreRing score={moment.score} size={38} stroke={3} />
+                    </div>
+                    <p className="mt-3 line-clamp-5 text-[12px] leading-relaxed text-muted">
+                      « {moment.quote} »
+                    </p>
+                    {moment.justification ? (
+                      <p className="mt-2 line-clamp-3 text-[10.5px] leading-relaxed text-dim">
+                        {moment.justification}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </StepPanel>
+
+              <StepPanel id="subtitles" active={step === "subtitles"}>
+                <StepHeader
+                  title="Sous-titres dynamiques"
+                  hint="Le mot prononcé prend vie : pop, halo, karaoké. Le style est gravé au rendu."
+                />
+
+                <SubtitlePreview
+                  className="h-40 w-full"
+                  animation={draft.animation}
+                  highlight={draft.highlight}
+                  position={draft.position}
+                  uppercase={draft.uppercase}
+                  size={sizeFor(settings.data, draft)}
+                  primary={preset.colors.primary}
+                  active={draft.accent}
+                  halo={haloFor(preset, draft.accent)}
+                  outline={preset.colors.outline}
+                  bold={preset.bold}
+                />
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(settings.data.subtitle_presets_detail ?? []).map((item) => {
+                    const selected = item.id === draft.preset;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => choosePreset(item.id)}
+                        className={cn(
+                          "rounded-lg border px-2 py-2 text-left transition-colors",
+                          selected
+                            ? "border-amber/50 bg-amber-soft"
+                            : "border-line bg-ink/40 hover:border-[#3a3a44] hover:bg-raised/60",
+                        )}
+                        aria-pressed={selected}
+                      >
+                        <span className="block truncate text-[11px] font-medium text-text">
+                          {item.label}
+                        </span>
+                        <span className="mt-0.5 block truncate text-[9px] text-dim">
+                          {item.description}
+                        </span>
+                        <span className="mt-1.5 flex gap-1">
+                          <i
+                            className="h-1.5 w-4 rounded-full"
+                            style={{ background: item.colors.primary }}
+                          />
+                          <i
+                            className="h-1.5 w-4 rounded-full"
+                            style={{ background: item.colors.active }}
+                          />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-3.5">
+                  <div className="space-y-2">
+                    <span className="text-[12.5px] font-medium text-text/90">Animation</span>
+                    <Segmented
+                      value={draft.animation}
+                      onChange={(value) => update({ animation: value })}
+                      columns={3}
+                      options={(settings.data.subtitle_animations ?? []).map((value) => ({
+                        value,
+                        label: ANIMATIONS[value] ?? value,
+                      }))}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="text-[12.5px] font-medium text-text/90">Surlignage</span>
+                    <Segmented
+                      value={draft.highlight}
+                      onChange={(value) => update({ highlight: value })}
+                      columns={2}
+                      options={(settings.data.subtitle_highlights ?? []).map((value) => ({
+                        value,
+                        label: HIGHLIGHTS[value] ?? value,
+                      }))}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="text-[12.5px] font-medium text-text/90">
+                      Position à l'écran
+                    </span>
+                    <Segmented
+                      value={draft.position}
+                      onChange={(value) => update({ position: value })}
+                      columns={3}
+                      options={(settings.data.subtitle_positions ?? []).map((value) => ({
+                        value,
+                        label: POSITIONS[value] ?? value,
+                      }))}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="text-[12.5px] font-medium text-text/90">
+                      Mots par ligne
+                    </span>
+                    <Segmented
+                      value={String(draft.maxWords)}
+                      onChange={(value) => update({ maxWords: Number(value) })}
+                      columns={4}
+                      options={[2, 3, 4, 5].map((value) => ({
+                        value: String(value),
+                        label: String(value),
+                      }))}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="text-[12.5px] font-medium text-text/90">Taille</span>
+                    <Segmented
+                      value={draft.sizeTier}
+                      onChange={(value) => update({ sizeTier: value as SizeTier })}
+                      columns={3}
+                      options={[
+                        { value: "compact", label: "Compact" },
+                        { value: "standard", label: "Standard" },
+                        { value: "large", label: "Large" },
+                      ]}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="text-[12.5px] font-medium text-text/90">
+                      Teinte d'accent
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {ACCENTS.map((color) => (
+                        <button
+                          key={color}
+                          type="button"
+                          onClick={() => update({ accent: color })}
+                          aria-label={`Couleur ${color}`}
+                          aria-pressed={draft.accent.toLowerCase() === color.toLowerCase()}
+                          className={cn(
+                            "h-6 w-6 rounded-full border transition-transform hover:scale-110",
+                            draft.accent.toLowerCase() === color.toLowerCase()
+                              ? "border-white/80 ring-2 ring-white/20"
+                              : "border-white/10",
+                          )}
+                          style={{ background: color }}
+                        />
+                      ))}
+                      <label className="relative ml-auto flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-ink/50 px-2 text-[10px] text-dim transition-colors hover:text-muted">
+                        <Palette size={12} />
+                        Perso
+                        <input
+                          type="color"
+                          value={draft.accent}
+                          onChange={(event) => update({ accent: event.target.value })}
+                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                          aria-label="Couleur personnalisée"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 items-center gap-x-3 gap-y-2 border-t border-line-soft pt-3.5">
+                    <Switch
+                      checked={draft.uppercase}
+                      onCheckedChange={(checked) => update({ uppercase: checked })}
+                      label="Majuscules"
+                    />
+                    <Switch
+                      checked={draft.emphasis}
+                      onCheckedChange={(checked) => update({ emphasis: checked })}
+                      label="Mots forts"
+                    />
+                  </div>
+                  <p className="text-[10px] leading-relaxed text-dim">
+                    « Mots forts » agrandit les mots déjà insistants (capitales, nombres,
+                    ponctuation). Le karaoké ignore les couleurs alternées du preset.
+                  </p>
+                </div>
+              </StepPanel>
+
+              <StepPanel id="overlay" active={step === "overlay"}>
+                <StepHeader
+                  title="Habillage"
+                  hint="Accroche, signature et repère de progression. Appliqués au prochain rendu."
+                />
+
+                <div className="relative h-28 overflow-hidden rounded-xl border border-line bg-ink">
+                  <div
+                    aria-hidden
+                    className="absolute inset-0"
+                    style={{
+                      background:
+                        "radial-gradient(120% 90% at 50% 30%, #2a2a36 0%, #14141a 50%, #08080a 100%)",
+                    }}
+                  />
+                  <span className="absolute left-2.5 top-2 rounded-full border border-white/10 bg-black/35 px-2 py-0.5 text-[8.5px] font-semibold uppercase tracking-[0.16em] text-white/55 backdrop-blur">
+                    Aperçu
+                  </span>
+                  {draft.hook ? (
+                    <span
+                      className={cn(
+                        "absolute inset-x-5 truncate rounded-md bg-black/45 px-2 py-1 text-center text-[10px] font-bold uppercase tracking-wide text-white/90",
+                        draft.position === "top" ? "bottom-4" : "top-9",
+                      )}
+                    >
+                      {draft.hook}
+                    </span>
+                  ) : (
+                    <span className="absolute inset-x-5 top-9 text-center text-[10px] text-white/25">
+                      L'accroche s'affiche 4 s
+                    </span>
+                  )}
+                  {draft.watermark ? (
+                    <span className="absolute bottom-3 right-3 text-[9px] font-medium text-white/55">
+                      {draft.watermark}
+                    </span>
+                  ) : null}
+                  {draft.progressBar ? (
+                    <span
+                      className="absolute inset-x-0 bottom-0 h-1 opacity-80"
+                      style={{ background: draft.accent }}
+                    />
+                  ) : null}
+                </div>
+                <p className="-mt-1 text-[10px] leading-relaxed text-dim">
+                  L'accroche passe en haut, sauf si les sous-titres occupent déjà le haut :
+                  elle descend alors en bas. La signature reste en bas à droite.
                 </p>
-              </div>
-              <StatusPill status={clip.status} />
-            </div>
 
-            {rendering ? (
-              <div className="mt-4 space-y-2">
-                <Progress value={activeJob?.progress ?? 0.08} />
-                <p className="text-[11px] text-dim">
-                  {activeJob?.message || activeJob?.stage || "Préparation du rendu…"}
+                <Field label="Accroche affichée" hint="4 s en haut">
+                  <Input
+                    value={draft.hook}
+                    placeholder={draft.title}
+                    onChange={(event) => update({ hook: event.target.value })}
+                  />
+                </Field>
+
+                <Field label="Watermark" hint="optionnel">
+                  <Input
+                    value={draft.watermark}
+                    placeholder="@toncompte"
+                    onChange={(event) => update({ watermark: event.target.value })}
+                  />
+                </Field>
+
+                <Switch
+                  checked={draft.progressBar}
+                  onCheckedChange={(checked) => update({ progressBar: checked })}
+                  label="Barre de progression"
+                />
+              </StepPanel>
+
+              <StepPanel id="render" active={step === "render"}>
+                <StepHeader
+                  title="Rendu"
+                  hint="H.264 + AAC · 1080p · faststart. Le bouton « Rendre » applique les réglages puis lance ffmpeg."
+                />
+
+                <div className="rounded-xl border border-line-soft bg-ink/40 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <StatusPill status={clip.status} />
+                    <span className="mono-num text-[9.5px] text-dim">
+                      {clip.aspect} · {duration(draft.end - draft.start)}
+                    </span>
+                  </div>
+
+                  {rendering ? (
+                    <div className="mt-3 space-y-2">
+                      <Progress value={activeJob?.progress ?? 0.08} />
+                      <p className="text-[10.5px] leading-relaxed text-dim">
+                        {activeJob?.message || activeJob?.stage || "Préparation du rendu…"}
+                      </p>
+                    </div>
+                  ) : ready ? (
+                    <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
+                      Rendu {relativeDate(clip.rendered_at)}
+                    </p>
+                  ) : (
+                    <p className="mt-3 text-[10.5px] leading-relaxed text-dim">
+                      Aucun rendu pour l'instant : les réglages seront appliqués au
+                      lancement.
+                    </p>
+                  )}
+                </div>
+
+                {clip.error ? <ErrorBox message={clip.error} /> : null}
+
+                {ready ? (
+                  <a
+                    href={clip.output_url}
+                    download
+                    className={cn(buttonVariants({ variant: "secondary" }), "w-full")}
+                  >
+                    <Download size={14} /> Télécharger le MP4
+                  </a>
+                ) : null}
+
+                <p className="text-[10px] leading-relaxed text-dim">
+                  Le rendu relit la source, applique les sous-titres ASS et l'habillage, puis
+                  réécrit un MP4 léger. Le clip précédent est conservé jusqu'au succès.
                 </p>
-              </div>
-            ) : null}
+              </StepPanel>
 
-            {clip.error ? (
-              <div className="mt-4">
-                <ErrorBox message={clip.error} />
-              </div>
-            ) : null}
+              <StepPanel id="publish" active={step === "publish"}>
+                <StepHeader
+                  title="Publier"
+                  hint="YouTube et TikTok, envoi immédiat ou programmé."
+                />
 
-            <div className="mt-5 flex flex-col gap-2">
-              <Button
-                variant="primary"
-                onClick={() => render.mutate(draft)}
-                disabled={render.isPending || rendering || tooShort || tooLong}
-              >
-                {render.isPending || rendering ? (
-                  <Loader2 size={14} className="animate-spin" />
+                {ready ? (
+                  <PublishPanel clip={clip} embedded />
                 ) : (
-                  <Wand2 size={14} />
+                  <div className="rounded-xl border border-dashed border-line bg-ink/30 p-5 text-center">
+                    <p className="text-[12px] text-muted">Le clip n'est pas encore rendu.</p>
+                    <p className="mt-1 text-[10.5px] leading-relaxed text-dim">
+                      Lance le rendu depuis le pied de l'inspecteur pour activer la
+                      publication.
+                    </p>
+                  </div>
                 )}
-                {rendering ? "Rendu en cours…" : ready ? "Rendre à nouveau" : "Rendre le clip"}
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => save.mutate(draft)}
-                disabled={save.isPending || !dirty}
-              >
-                {save.isPending ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                Enregistrer les réglages
-              </Button>
-              {ready ? (
-                <a
-                  href={clip.output_url}
-                  download
-                  className={cn(buttonVariants({ variant: "ghost" }), "justify-center")}
-                >
-                  <Download size={14} /> Télécharger le MP4
-                </a>
-              ) : null}
+              </StepPanel>
             </div>
-          </div>
 
-          {moment ? (
-            <div className="rounded-[18px] border border-line-soft bg-panel/50 p-5">
-              <div className="flex items-center justify-between gap-2">
-                <CategoryBadge category={moment.category} />
-                <span className="mono-num text-[10px] text-dim">
-                  {moment.start_clock} – {moment.end_clock}
-                </span>
-              </div>
-              <p className="mt-3 text-[12px] leading-relaxed text-muted">« {moment.quote} »</p>
-              {moment.justification ? (
-                <p className="mt-2 text-[11px] leading-relaxed text-dim">
-                  {moment.justification}
+            <div className="border-t border-line-soft px-4 py-3.5">
+              {tooShort || tooLong ? (
+                <p className="mb-2 text-[10.5px] leading-relaxed text-coral">
+                  {tooShort
+                    ? "Le clip doit durer au moins une seconde."
+                    : `Durée maximale dépassée (${duration(settings.data.clip_max_s)}).`}
                 </p>
               ) : null}
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="primary"
+                  className="flex-1"
+                  onClick={() => render.mutate(draft)}
+                  disabled={render.isPending || rendering || tooShort || tooLong}
+                >
+                  {render.isPending || rendering ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Wand2 size={14} />
+                  )}
+                  {rendering ? "Rendu en cours…" : ready ? "Rendre à nouveau" : "Rendre le clip"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  className="w-11 px-0"
+                  onClick={() => save.mutate(draft)}
+                  disabled={save.isPending || !dirty}
+                  aria-label="Enregistrer les réglages"
+                  title="Enregistrer les réglages"
+                >
+                  {save.isPending ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Save size={14} />
+                  )}
+                </Button>
+              </div>
+              <p
+                className={cn(
+                  "mt-2.5 flex items-center gap-1.5 text-[10px]",
+                  dirty ? "text-amber" : saved ? "text-mint" : "text-dim",
+                )}
+              >
+                <span
+                  className={cn(
+                    "h-1 w-1 rounded-full",
+                    dirty ? "bg-amber" : saved ? "bg-mint" : "bg-dim",
+                  )}
+                />
+                {dirty
+                  ? "Modifications non rendues"
+                  : saved
+                    ? "Réglages enregistrés"
+                    : "Réglages à jour"}
+              </p>
             </div>
-          ) : null}
+          </div>
         </aside>
       </div>
 
