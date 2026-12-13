@@ -209,7 +209,7 @@ function AiConfigCard({ ai }: { ai: AiSettings }) {
           )}
         >
           <span className="h-1.5 w-1.5 rounded-full bg-current" />
-          {ai.configured ? "IA utilisable" : "Configuration incomplète"}
+          {ai.configured ? "Configuration complète" : "Configuration incomplète"}
         </span>
         <span className="text-dim">
           Source : {ai.source === "database" ? "application" : ".env"}
