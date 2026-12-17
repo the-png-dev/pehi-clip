@@ -157,6 +157,13 @@ class Settings(BaseSettings):
     # L'IA choisit et télécharge elle-même les ressources web utiles au film
     motion_auto_resources: bool = True
 
+    # Studio Lyrics : vidéos lyrics virales (Whisper mot à mot + Cinetic)
+    lyrics_fps: int = 30
+    # Taille max du fichier audio/vidéo importé (Mo)
+    lyrics_max_audio_mb: int = 80
+    # Durée max acceptée pour un morceau (secondes) : tout le son est traité
+    lyrics_max_duration_s: float = 600.0
+
     # ------------------------------------------------------------ publication
     # Client OAuth Google (scope youtube.upload). Une configuration enregistrée
     # depuis l'interface est prioritaire sur ces valeurs.
@@ -193,6 +200,10 @@ class Settings(BaseSettings):
         return self.data_dir / "motion"
 
     @property
+    def lyrics_dir(self) -> Path:
+        return self.data_dir / "lyrics"
+
+    @property
     def brand_kits_dir(self) -> Path:
         return self.data_dir / "brand_kits"
 
@@ -219,6 +230,7 @@ class Settings(BaseSettings):
             self.media_dir,
             self.clips_dir,
             self.motion_dir,
+            self.lyrics_dir,
             self.brand_kits_dir,
             self.cache_dir,
             self.models_dir,

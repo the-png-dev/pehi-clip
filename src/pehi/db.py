@@ -104,11 +104,42 @@ CREATE TABLE IF NOT EXISTS motion_brand_kits (
     updated_at TEXT NOT NULL
 );
 
+-- Studio Lyrics : vidéos lyrics virales (audio → Whisper → rendu cinétique).
+CREATE TABLE IF NOT EXISTS lyric_videos (
+    id                TEXT PRIMARY KEY,
+    title             TEXT NOT NULL,
+    language          TEXT NOT NULL DEFAULT '',
+    detected_language TEXT NOT NULL DEFAULT '',
+    format            TEXT NOT NULL DEFAULT '9:16',
+    fps               INTEGER NOT NULL DEFAULT 30,
+    style             TEXT NOT NULL DEFAULT 'viral',
+    start_s           REAL NOT NULL DEFAULT 0,
+    end_s             REAL NOT NULL DEFAULT 0,
+    duration_s        REAL NOT NULL DEFAULT 0,
+    sequences         TEXT NOT NULL DEFAULT '[]',
+    source_path       TEXT NOT NULL DEFAULT '',
+    audio_path        TEXT NOT NULL DEFAULT '',
+    script            TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'queued',
+    stage             TEXT NOT NULL DEFAULT '',
+    progress          REAL NOT NULL DEFAULT 0,
+    error             TEXT NOT NULL DEFAULT '',
+    output_path       TEXT NOT NULL DEFAULT '',
+    poster_path       TEXT NOT NULL DEFAULT '',
+    duration          REAL NOT NULL DEFAULT 0,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    rendered_at       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_lyric_videos_created
+    ON lyric_videos(created_at);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id          TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,
     project_id  TEXT,
     motion_id   TEXT,
+    lyric_id    TEXT,
     clip_id     TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'queued',
     stage       TEXT NOT NULL DEFAULT '',
@@ -121,7 +152,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     started_at  TEXT NOT NULL DEFAULT '',
     finished_at TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    FOREIGN KEY (motion_id) REFERENCES motion_films(id) ON DELETE CASCADE
+    FOREIGN KEY (motion_id) REFERENCES motion_films(id) ON DELETE CASCADE,
+    FOREIGN KEY (lyric_id) REFERENCES lyric_videos(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
 
@@ -263,6 +295,12 @@ MIGRATIONS: dict[str, dict[str, str]] = {
         "author": "TEXT NOT NULL DEFAULT ''",
         "attribution": "TEXT NOT NULL DEFAULT ''",
     },
+    "lyric_videos": {
+        "sequences": "TEXT NOT NULL DEFAULT '[]'",
+    },
+    "jobs": {
+        "lyric_id": "TEXT REFERENCES lyric_videos(id) ON DELETE CASCADE",
+    },
 }
 
 
@@ -272,6 +310,7 @@ CREATE TABLE jobs_new (
     kind        TEXT NOT NULL,
     project_id  TEXT,
     motion_id   TEXT,
+    lyric_id    TEXT,
     clip_id     TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'queued',
     stage       TEXT NOT NULL DEFAULT '',
@@ -284,23 +323,28 @@ CREATE TABLE jobs_new (
     started_at  TEXT NOT NULL DEFAULT '',
     finished_at TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
-    FOREIGN KEY (motion_id) REFERENCES motion_films(id) ON DELETE CASCADE
+    FOREIGN KEY (motion_id) REFERENCES motion_films(id) ON DELETE CASCADE,
+    FOREIGN KEY (lyric_id) REFERENCES lyric_videos(id) ON DELETE CASCADE
 )
 """
 
 
 def _migrate_jobs(conn: sqlite3.Connection) -> None:
-    """Rend `project_id` nullable et ajoute `motion_id` aux bases existantes."""
+    """Rend `project_id` nullable et ajoute `motion_id`/`lyric_id` aux bases existantes."""
     columns = {row["name"]: row for row in conn.execute("PRAGMA table_info(jobs)")}
     if "motion_id" in columns and columns["project_id"]["notnull"] == 0:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_motion ON jobs(motion_id, created_at)"
         )
+        if "lyric_id" in columns:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_lyric ON jobs(lyric_id, created_at)"
+            )
         return
     shared = [
-        "id", "kind", "project_id", "clip_id", "status", "stage", "progress",
-        "message", "payload", "attempts", "error", "created_at", "started_at",
-        "finished_at",
+        "id", "kind", "project_id", "motion_id", "lyric_id", "clip_id", "status",
+        "stage", "progress", "message", "payload", "attempts", "error",
+        "created_at", "started_at", "finished_at",
     ]
     present = [name for name in shared if name in columns]
     conn.execute("PRAGMA foreign_keys=OFF")
@@ -314,6 +358,9 @@ def _migrate_jobs(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_motion ON jobs(motion_id, created_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_lyric ON jobs(lyric_id, created_at)"
         )
     finally:
         conn.execute("PRAGMA foreign_keys=ON")

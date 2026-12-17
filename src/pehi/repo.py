@@ -396,6 +396,90 @@ def delete_motion_film(conn, motion_id: str) -> None:
     conn.execute("DELETE FROM motion_films WHERE id = ?", (motion_id,))
 
 
+# ------------------------------------------------------------------ studio lyrics
+def create_lyric_video(
+    conn,
+    *,
+    title: str,
+    language: str = "",
+    format: str = "9:16",
+    fps: int = 30,
+    style: str = "viral",
+    start_s: float = 0.0,
+    end_s: float = 0.0,
+    duration_s: float = 0.0,
+    source_path: str = "",
+    audio_path: str = "",
+    sequences: Any = "",
+) -> dict:
+    lyric_id = _id("lv")
+    stamp = now_iso()
+    conn.execute(
+        """INSERT INTO lyric_videos
+           (id, title, language, format, fps, style, start_s, end_s, duration_s,
+            sequences, source_path, audio_path, status, stage, progress,
+            created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', 0, ?, ?)""",
+        (
+            lyric_id,
+            title,
+            language,
+            format,
+            fps,
+            style,
+            start_s,
+            end_s,
+            duration_s,
+            _json(sequences or []),
+            source_path,
+            audio_path,
+            stamp,
+            stamp,
+        ),
+    )
+    return get_lyric_video(conn, lyric_id)  # type: ignore[return-value]
+
+
+def get_lyric_video(conn, lyric_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM lyric_videos WHERE id = ?", (lyric_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_lyric_videos(conn, limit: int = 100) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM lyric_videos ORDER BY created_at DESC LIMIT ?", (limit,)
+    ).fetchall()
+    return rows_to_dicts(rows)
+
+
+LYRIC_FIELDS = {
+    "title", "language", "detected_language", "format", "fps", "style", "start_s",
+    "end_s", "duration_s", "sequences", "source_path", "audio_path", "script",
+    "status", "stage", "progress", "error", "output_path", "poster_path",
+    "duration", "rendered_at",
+}
+
+
+def update_lyric_video(conn, lyric_id: str, **fields: Any) -> None:
+    clean = {key: value for key, value in fields.items() if key in LYRIC_FIELDS}
+    if "script" in clean and not isinstance(clean["script"], str):
+        clean["script"] = _json(clean["script"])
+    if "sequences" in clean and not isinstance(clean["sequences"], str):
+        clean["sequences"] = _json(clean["sequences"] or [])
+    if not clean:
+        return
+    clean["updated_at"] = now_iso()
+    assignments = ", ".join(f"{key} = ?" for key in clean)
+    conn.execute(
+        f"UPDATE lyric_videos SET {assignments} WHERE id = ?",
+        (*clean.values(), lyric_id),
+    )
+
+
+def delete_lyric_video(conn, lyric_id: str) -> None:
+    conn.execute("DELETE FROM lyric_videos WHERE id = ?", (lyric_id,))
+
+
 def insert_subtitles(conn, clip_id: str, lines: list[dict]) -> None:
     conn.execute("DELETE FROM subtitles WHERE clip_id = ?", (clip_id,))
     conn.execute("BEGIN")

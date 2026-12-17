@@ -42,6 +42,15 @@ start the render.
   rhythm/audio, study/tempo/review). Media assets (images, videos, audio),
   multi-cue sound mixing, frame previews, brand fonts and editable colors/logo/
   timing/transitions are available from the UI and API.
+- **Lyric Studio (Whisper + Cinetic)**: drop a song or voice track and get a
+  viral lyric video of the **whole track** — Whisper transcribes word by word,
+  lines are grouped and editable, and the Cinetic renderer animates each word
+  on the beat with seven visual styles (`viral`, `neon`, `aura`, `punch`,
+  `cinema`, `karaoke`, `retro`), procedural backgrounds, audio-reactive
+  visualizer, 9:16 / 1:1 / 16:9 formats and frame-accurate word highlighting.
+  A waveform studio then lets you edit the lyrics and pick the **sequences to
+  keep** (drag on the waveform, resize handles, 15 s hook around the playhead);
+  the render concatenates only those passages and remaps the lyrics to them.
 - **Bilingual interface (English / French)** with an instant switcher; server
   messages, diagnostics, subtitles presets, and the CLI follow the same choice.
 - React interface: dashboard, import, moment cards, editor, settings.
@@ -332,6 +341,61 @@ tools under `src/pehi/motion/cinetic/` are adapted from
 [Cinetic Studio](https://github.com/Leonxlnx/cinetic) (MIT © 2026 Leonxlnx);
 see `THIRD_PARTY_NOTICES.md`.
 
+### 8. Lyric Studio (viral lyric videos)
+
+A dedicated studio for lyric videos, built on the same Whisper transcription
+and Cinetic rendering core. Upload an audio track (MP3, M4A, WAV, AAC, OGG,
+FLAC, OPUS) or a video file (its audio is extracted). The **whole track** is
+transcribed and rendered by default; tracks are accepted up to
+`LYRICS_MAX_DURATION_S` (600 s by default).
+
+- **Whisper word by word**: faster-whisper transcribes with word timestamps,
+  apostrophes/hyphenated words/punctuation are reattached, and words are
+  grouped into short readable lines (4–5 words) cut on silence and punctuation.
+- **Seven visual styles**: `viral` (bold caps, yellow active word, beat bars),
+  `neon` (cyan glow, magenta halo), `aura` (pastel blobs, floating words),
+  `punch` (cream/coral, slammed words, hard beat), `cinema` (light caps, wide
+  tracking, underline), `karaoke` (progressive fill word by word), `retro` (VHS
+  scanlines, chromatic split). Each style defines typography, active-word
+  animation, background, particles, grain and beat response.
+- **Beat & audio reactivity**: Cinetic `rhythm.analyze` supplies the tempo and
+  beat grid; the spectrum analyzer and beat pulse drive the background blobs,
+  visualizer bars and text pulses. If no pulse is detected, the RMS/low-energy
+  envelope takes over.
+- **Formats & output**: 9:16 (1080×1920, default), 1:1 (1080×1080), 16:9
+  (1920×1080), 30 or 60 fps, H.264 + AAC (loudness normalized to −14 LUFS),
+  poster generated from the rendered video.
+- **Editing**: after transcription, edit each line's text, start and end time
+  (unchanged lines keep their original word timings, changed lines are
+  redistributed), switch style/format/fps/language, re-transcribe, then render
+  again. Lines can also be typed manually if the audio has no speech.
+- **Sequences to keep (studio)**: a waveform timeline shows the audio peaks,
+  lyric blocks, sequence blocks and a playhead synced to the audio player.
+  Drag on the waveform to keep a passage, move a block, resize its handles (or
+  edit start/end numerically), add a 15 s hook around the playhead, or keep
+  every sequence empty to use the whole track. Sequences are stored relative to
+  the full track; the full-length lyric script is preserved. At render time,
+  kept sequences are extracted with ffmpeg, concatenated, the lyrics are
+  clipped and remapped to the new timeline, and the audio analysis runs on the
+  concatenated track. Changing sequences marks the video to re-render without
+  running Whisper again.
+- **API / jobs / storage**: `lyric_videos` table, `lyrics_transcribe` and
+  `lyrics_render` jobs in the same SQLite queue/worker, files in
+  `data/lyrics/<id>/` (`source.*`, `audio.m4a`) and `data/lyrics/<id>.mp4` +
+  poster; REST endpoints under `/api/lyrics` (`GET`, `POST` multipart, `PATCH`,
+  `POST /render`, `POST /transcribe`, `DELETE`, `GET /file`, `/poster`,
+  `/audio`, `/waveform`).
+- **CLI**:
+
+```bash
+uv run pehi lyrics create song.mp3 --style neon --format 9:16 --render
+uv run pehi lyrics create song.mp4 --style karaoke --start 30 --end 55 --no-render
+uv run pehi lyrics list
+uv run pehi lyrics show <lyric>
+uv run pehi lyrics render <lyric>
+uv run pehi lyrics delete <lyric>
+```
+
 ## Interface
 
 ![Dashboard](docs/screenshots/tableau-de-bord.png)
@@ -346,6 +410,8 @@ see `THIRD_PARTY_NOTICES.md`.
 | **Editor** | Cut points, format, framing, animated subtitles (preset, animation, halo, position, accent), line-by-line subtitle correction, preview, hook, watermark, render, download, **YouTube / TikTok publishing** |
 | **Motion** | AI motion-design films: brief, context/transcript, source project, format, duration, fps, palette, optional music |
 | **Motion film** | **Edit** (media library with web search/import + credits, scene timeline with template/code, copy, emphasis, duration, transition) and **Context & brand** (brief, transcript, brand profile, logo, palette, typography, kits) tabs; music, render progress, video preview, download, regenerate with an instruction |
+| **Lyrics** | Lyric videos: audio/video drop, title, visual style, format, fps, language (whole track by default) |
+| **Lyric video** | Waveform studio with **sequences to keep** (drag to keep a passage, handles, 15 s hook, playhead synced to the audio), preview/player, progress; **Lyrics** tab (line editor with timings, add/remove lines) and **Style & format** tab (style, format, fps, language); save, render, re-transcribe, delete |
 | **Publications** | Upcoming uploads, history, statuses, cancel/retry, by platform |
 | **Settings** | Interface language, AI, YouTube, TikTok, Whisper, editing, diagnostics, commands |
 
@@ -373,6 +439,10 @@ uv run pehi motion create "<brief>" --format 9:16 --duration 18 --palette coral 
 uv run pehi motion list                      # motion films
 uv run pehi motion show <film>               # scenes and transitions
 uv run pehi motion render <film>             # render to MP4
+uv run pehi lyrics create song.mp3 --style viral --format 9:16 --render
+uv run pehi lyrics list                      # lyric videos
+uv run pehi lyrics show <lyric>              # timed lines
+uv run pehi lyrics render <lyric>            # render to MP4
 uv run pehi doctor                           # ffmpeg, AI, Whisper, disk
 uv run pehi clean [--all]                    # caches (and media)
 
@@ -416,6 +486,9 @@ uv run pehi --lang en list                   # English output
 | `MOTION_AI_MAX_TOKENS` | `7000` | AI output budget in Cinetic mode (custom code) |
 | `MOTION_FLATICON_API_KEY` | — | optional Flaticon API key for icon search (can also be entered in the media panel) |
 | `MOTION_AUTO_RESOURCES` | `true` | when planning, the AI chooses and fetches useful web icons/images automatically |
+| `LYRICS_FPS` | `30` | default Lyric Studio frame rate (`30` or `60`) |
+| `LYRICS_MAX_AUDIO_MB` | `80` | lyric source upload limit (audio or video) |
+| `LYRICS_MAX_DURATION_S` | `600` | maximum track duration accepted by the Lyric Studio |
 | `DATA_DIR` / `DB_PATH` | `data` / `data/pehi.sqlite` | local storage |
 | `PEHI_LANG` | — | fallback language for the CLI and API (`en`/`fr`); otherwise the stored UI language |
 
@@ -474,6 +547,12 @@ src/pehi/
 │  ├─ transitions.py fx compositing between scenes
 │  ├─ render.py      Skia/custom frames → ffmpeg, audio mix, poster, preview
 │  └─ cinetic/       full Cinetic Studio v3 toolkit (MIT), refs, HTML tools
+├─ lyrics/
+│  ├─ models.py      lyric script, lines, words, validation
+│  ├─ presets.py     7 visual styles, formats, palettes
+│  ├─ timeline.py    Whisper words → lines, retiming of edited lines
+│  ├─ audio.py       excerpt window, working AAC audio, duration probes
+│  └─ render.py      beat/spectrum analysis, Skia lyrics renderer → ffmpeg
 ├─ ai/
 │  ├─ client.py      OpenAI-compatible: OpenCode Go, DeepSeek
 │  └─ mock.py        offline heuristic analysis

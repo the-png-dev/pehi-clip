@@ -353,11 +353,142 @@ export interface MotionSettings {
   resources_enabled?: boolean;
 }
 
+export interface LyricWord {
+  text: string;
+  start: number;
+  end: number;
+}
+
+export interface LyricLine {
+  text: string;
+  start: number;
+  end: number;
+  words: LyricWord[];
+}
+
+export interface LyricScript {
+  title: string;
+  language: string;
+  style: string;
+  duration: number;
+  bpm: number;
+  lines: LyricLine[];
+}
+
+export type LyricStatus =
+  | "queued"
+  | "processing"
+  | "planned"
+  | "rendering"
+  | "ready"
+  | "failed";
+
+export interface LyricSequence {
+  start: number;
+  end: number;
+}
+
+export interface LyricVideo {
+  id: string;
+  title: string;
+  language: string;
+  detected_language: string;
+  format: string;
+  fps: number;
+  style: string;
+  start_s: number;
+  end_s: number;
+  duration_s: number;
+  sequences: LyricSequence[];
+  has_sequences: boolean;
+  render_duration: number;
+  script: LyricScript | null;
+  status: LyricStatus;
+  stage: string;
+  progress: number;
+  error: string;
+  duration: number;
+  line_count: number;
+  word_count: number;
+  has_audio: boolean;
+  audio_url: string;
+  output_url: string;
+  poster_url: string;
+  created_at: string;
+  updated_at: string;
+  rendered_at: string;
+}
+
+export interface LyricPayload {
+  lyric: LyricVideo;
+  job: Job | null;
+}
+
+export interface LyricStyleColors {
+  ground: string;
+  ink: string;
+  accent: string;
+  accent2: string;
+  outline: string;
+}
+
+export interface LyricStyleInfo {
+  id: string;
+  label: string;
+  description: string;
+  colors: LyricStyleColors;
+  animation: string;
+  uppercase: boolean;
+  font: string;
+  max_words: number;
+  max_chars: number;
+}
+
+export interface LyricFormatInfo {
+  id: string;
+  width: number;
+  height: number;
+  label: string;
+}
+
+export interface LyricSettings {
+  styles: LyricStyleInfo[];
+  formats: LyricFormatInfo[];
+  fps: number[];
+  defaults: { style: string; format: string; fps: number };
+  max_audio_mb: number;
+  max_duration_s: number;
+}
+
+export interface LyricLinePatch {
+  text: string;
+  start: number;
+  end: number;
+}
+
+export interface LyricPatchBody {
+  title?: string;
+  style?: string;
+  format?: string;
+  fps?: number;
+  language?: string;
+  sequences?: LyricSequence[];
+  lines?: LyricLinePatch[];
+}
+
 export interface Job {
   id: string;
-  kind: "analyze" | "render" | "publish" | "motion_plan" | "motion_render";
+  kind:
+    | "analyze"
+    | "render"
+    | "publish"
+    | "motion_plan"
+    | "motion_render"
+    | "lyrics_transcribe"
+    | "lyrics_render";
   project_id: string | null;
   motion_id?: string | null;
+  lyric_id?: string | null;
   clip_id: string;
   status: "queued" | "running" | "done" | "failed" | "cancelled";
   stage: string;
@@ -550,6 +681,7 @@ export interface AppSettings {
   data_dir: string;
   defaults: { aspect: string; reframe: string; subtitle_preset: string; font: string };
   motion: MotionSettings;
+  lyrics: LyricSettings;
 }
 
 export interface DoctorPayload {
@@ -888,4 +1020,23 @@ export const api = {
       `/api/motion/${motionId}/brand-kit`,
       { method: "POST", body: JSON.stringify({ kit_id: kitId }) },
     ),
+  lyrics: () => request<{ lyrics: LyricVideo[] }>("/api/lyrics"),
+  lyric: (id: string) => request<LyricPayload>(`/api/lyrics/${id}`),
+  createLyric: (form: FormData) =>
+    request<LyricPayload>("/api/lyrics", { method: "POST", body: form }),
+  patchLyric: (id: string, body: LyricPatchBody) =>
+    request<LyricPayload>(`/api/lyrics/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  renderLyric: (id: string) =>
+    request<LyricPayload>(`/api/lyrics/${id}/render`, { method: "POST" }),
+  transcribeLyric: (id: string) =>
+    request<LyricPayload>(`/api/lyrics/${id}/transcribe`, { method: "POST" }),
+  lyricWaveform: (id: string, points = 320) =>
+    request<{ peaks: number[]; duration: number }>(
+      `/api/lyrics/${id}/waveform?points=${points}`,
+    ),
+  deleteLyric: (id: string) =>
+    request<{ ok: boolean }>(`/api/lyrics/${id}`, { method: "DELETE" }),
 };

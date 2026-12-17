@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .config import CATEGORIES
 from .i18n import tr
+from .lyrics.presets import LYRIC_FORMATS, LYRIC_FPS, STYLE_PRESETS
 from .motion.catalog import FORMATS, FPS_OPTIONS
 from .motion.models import BrandContext, FontId, MotionPalette
 
@@ -446,3 +447,106 @@ class BrandKitPatch(BaseModel):
 
 class BrandKitApply(BaseModel):
     kit_id: str = Field(min_length=1, max_length=80)
+
+
+class LyricLineInput(BaseModel):
+    """Ligne de paroles éditée dans l'interface."""
+
+    text: str = Field(min_length=1, max_length=400)
+    start: float = Field(ge=0.0)
+    end: float = Field(ge=0.0)
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        clean = " ".join((value or "").split())
+        if not clean:
+            raise ValueError(tr("schema.lyric_line_required"))
+        return clean
+
+    @model_validator(mode="after")
+    def _span(self) -> LyricLineInput:
+        if self.end <= self.start:
+            raise ValueError(tr("schema.lyric_line_span"))
+        return self
+
+
+class LyricSequenceInput(BaseModel):
+    """Séquence audio à conserver dans le rendu final (secondes, temps source)."""
+
+    start: float = Field(ge=0.0)
+    end: float = Field(ge=0.0)
+
+    @model_validator(mode="after")
+    def _span(self) -> LyricSequenceInput:
+        if self.end - self.start < 0.2:
+            raise ValueError(tr("schema.lyric_line_span"))
+        return self
+
+
+class LyricPatch(BaseModel):
+    """Édition d'une vidéo lyrics : métadonnées, style, séquences ou paroles."""
+
+    title: str | None = Field(default=None, max_length=120)
+    style: str | None = None
+    format: str | None = None
+    fps: int | None = None
+    language: str | None = Field(default=None, max_length=8)
+    sequences: list[LyricSequenceInput] | None = Field(default=None, max_length=64)
+    lines: list[LyricLineInput] | None = Field(default=None, max_length=600)
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = " ".join(value.split())[:120]
+        if not clean:
+            raise ValueError(tr("schema.title_required"))
+        return clean
+
+    @field_validator("style")
+    @classmethod
+    def _style(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip().lower()
+        if clean not in STYLE_PRESETS:
+            raise ValueError(tr("schema.lyric_unknown_style", value=clean[:24]))
+        return clean
+
+    @field_validator("format")
+    @classmethod
+    def _format(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in LYRIC_FORMATS:
+            raise ValueError(tr("schema.lyric_bad_format", value=value[:12]))
+        return value
+
+    @field_validator("fps")
+    @classmethod
+    def _fps(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
+        if value not in LYRIC_FPS:
+            raise ValueError(tr("schema.lyric_bad_fps"))
+        return value
+
+    @field_validator("language")
+    @classmethod
+    def _language(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip().lower()[:8]
+        return clean
+
+    @model_validator(mode="after")
+    def _window(self) -> LyricPatch:
+        if self.lines is not None:
+            previous_start = 0.0
+            for line in sorted(self.lines, key=lambda item: item.start):
+                if line.start < previous_start - 1e-6:
+                    raise ValueError(tr("schema.subtitle_overlap"))
+                previous_start = line.start
+        return self

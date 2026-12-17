@@ -746,6 +746,310 @@ def motion_delete(ctx: typer.Context, film_id: str) -> None:
     console.print(f"[green]{tr('cli.motion_deleted', id=film_id)}[/green]")
 
 
+lyrics_app = typer.Typer(
+    add_completion=False, no_args_is_help=True, help=tr("cli.lyrics_help")
+)
+app.add_typer(lyrics_app, name="lyrics")
+
+
+@lyrics_app.command("create", help=tr("cli.lyrics_create_help"))
+def lyrics_create(
+    ctx: typer.Context,
+    source: str = typer.Argument(..., help=tr("cli.lyrics_source_argument")),
+    title: str = typer.Option("", help=tr("cli.lyrics_title_option")),
+    style: str = typer.Option("viral", help=tr("cli.lyrics_style_option")),
+    format: str = typer.Option("9:16", help=tr("cli.lyrics_format_option")),
+    fps: int = typer.Option(0, help=tr("cli.lyrics_fps_option")),
+    lang: str = typer.Option("", help=tr("cli.lyrics_lang_option")),
+    start: float = typer.Option(0.0, help=tr("cli.lyrics_start_option")),
+    end: float = typer.Option(0.0, help=tr("cli.lyrics_end_option")),
+    render_video: bool = typer.Option(
+        True, "--render/--no-render", help=tr("cli.lyrics_no_render_option")
+    ),
+) -> None:
+    """Create a lyric video from an audio/video file and render it."""
+    from .errors import PehiError
+    from .lyrics import audio as lyric_audio
+    from .lyrics.presets import LYRIC_FORMATS, LYRIC_FPS, STYLE_PRESETS
+    from .worker import process_until_done
+
+    settings = _settings(ctx)
+    candidate = Path(source).expanduser()
+    if not candidate.is_file():
+        raise typer.BadParameter(tr("cli.bad_source"))
+    clean_style = style.strip().lower()
+    if clean_style not in STYLE_PRESETS:
+        raise typer.BadParameter(tr("cli.lyrics_style_option"))
+    if format not in LYRIC_FORMATS:
+        raise typer.BadParameter(tr("cli.lyrics_format_option"))
+    rate = int(fps or settings.lyrics_fps or 30)
+    if rate not in LYRIC_FPS:
+        raise typer.BadParameter(tr("cli.lyrics_fps_option"))
+    raw_lang = lang.strip().lower().replace("_", "-")
+    language = "" if raw_lang in ("", "auto") else raw_lang.split("-")[0][:8]
+    clean_title = " ".join(title.split())[:120] or (
+        candidate.stem.replace("_", " ").replace("-", " ").strip()[:120]
+        or tr("api.lyric_default_title")
+    )
+    conn = connect(settings.db_path, check_same_thread=False)
+    lyric_id = ""
+    try:
+        row = repo.create_lyric_video(
+            conn,
+            title=clean_title,
+            language=language,
+            format=format,
+            fps=rate,
+            style=clean_style,
+        )
+        lyric_id = row["id"]
+        folder = settings.lyrics_dir / lyric_id
+        folder.mkdir(parents=True, exist_ok=True)
+        suffix = candidate.suffix.lower() or ".mp3"
+        source_dest = folder / f"source{suffix}"
+        shutil.copy2(candidate, source_dest)
+        try:
+            from .lyrics import timeline as lyric_timeline
+
+            total = lyric_audio.source_duration(source_dest)
+            limit_s = float(settings.lyrics_max_duration_s or 0.0)
+            if limit_s > 0 and total > limit_s + 0.05:
+                raise PehiError(tr("lyric.duration_too_long", max=f"{limit_s:.0f}"))
+            working = folder / "audio.m4a"
+            duration = lyric_audio.prepare_audio(source_dest, working)
+            initial_sequences: list[dict[str, float]] = []
+            if start > 0 or end > 0:
+                seq_start = max(0.0, float(start))
+                seq_end = float(end) if end > 0 else duration
+                initial_sequences = [
+                    {"start": min(seq_start, duration), "end": min(seq_end, duration)}
+                ]
+            sequences = lyric_timeline.normalize_sequences(initial_sequences, duration)
+        except PehiError as exc:
+            console.print(f"[red]{exc}[/red]")
+            repo.delete_lyric_video(conn, lyric_id)
+            shutil.rmtree(folder, ignore_errors=True)
+            raise typer.Exit(code=1) from exc
+        repo.update_lyric_video(
+            conn,
+            lyric_id,
+            source_path=str(source_dest),
+            audio_path=str(working),
+            start_s=0.0,
+            end_s=round(duration, 3),
+            duration_s=round(duration, 3),
+            sequences=sequences,
+            status="queued",
+            stage="",
+            progress=0.0,
+            error="",
+        )
+        job = jobs.enqueue(
+            conn,
+            kind="lyrics_transcribe",
+            lyric_id=lyric_id,
+            payload={"render": bool(render_video)},
+        )
+    finally:
+        conn.close()
+    console.print(tr("cli.lyrics_created", id=lyric_id, title=clean_title))
+    console.print(tr("cli.lyrics_transcribing"))
+    result = process_until_done(settings, job_id=job["id"])
+    if result["status"] != "done":
+        console.print(
+            f"[red]{tr('cli.failed', error=result.get('error') or tr('cli.unknown'))}[/red]"
+        )
+        raise typer.Exit(code=1)
+    if not render_video:
+        conn = connect(settings.db_path, check_same_thread=False)
+        try:
+            row = repo.get_lyric_video(conn, lyric_id) or row
+            _print_lyric(conn, row)
+        finally:
+            conn.close()
+        return
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        render_row = conn.execute(
+            """SELECT id FROM jobs
+               WHERE lyric_id = ? AND kind = 'lyrics_render'
+               ORDER BY rowid DESC LIMIT 1""",
+            (lyric_id,),
+        ).fetchone()
+        render_job_id = render_row["id"] if render_row else ""
+    finally:
+        conn.close()
+    if not render_job_id:
+        console.print(
+            f"[red]{tr('cli.failed', error=tr('lyric.script_missing'))}[/red]"
+        )
+        raise typer.Exit(code=1)
+    result = process_until_done(settings, job_id=render_job_id)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        row = repo.get_lyric_video(conn, lyric_id) or row
+    finally:
+        conn.close()
+    if result["status"] != "done":
+        console.print(
+            f"[red]{tr('cli.failed', error=result.get('error') or tr('cli.unknown'))}[/red]"
+        )
+        raise typer.Exit(code=1)
+    console.print(
+        tr(
+            "cli.lyrics_rendered",
+            path=row.get("output_path") or "",
+            duration=float(row.get("duration") or 0.0),
+        )
+    )
+
+
+@lyrics_app.command("list", help=tr("cli.lyrics_list_help"))
+def lyrics_list(ctx: typer.Context) -> None:
+    """List lyric videos."""
+    conn = connect(_settings(ctx).db_path, check_same_thread=False)
+    try:
+        rows = repo.list_lyric_videos(conn)
+    finally:
+        conn.close()
+    if not rows:
+        console.print(f"[dim]{tr('cli.lyrics_none')}[/dim]")
+        return
+    table = Table(title=tr("cli.lyrics_help"))
+    table.add_column(tr("cli.col.id"))
+    table.add_column(tr("cli.col.title"))
+    table.add_column(tr("cli.col.format"))
+    table.add_column(tr("cli.col.duration"), justify="right")
+    table.add_column(tr("cli.col.status"))
+    for row in rows:
+        table.add_row(
+            row["id"],
+            row["title"][:42],
+            row["format"],
+            friendly_duration(float(row.get("duration") or row.get("duration_s") or 0)),
+            _status(row["status"]),
+        )
+    console.print(table)
+
+
+def _print_lyric(conn, row: dict) -> None:
+    from .lyrics.models import LyricsScript
+
+    console.print(
+        f"\n[bold]{row['title']}[/bold]  ({row['id']}) — {row['style']}, "
+        f"{row['format']}, {float(row.get('duration_s') or 0):.1f} s, "
+        f"{_status(row['status'])}"
+    )
+    if row.get("error"):
+        console.print(f"[red]{row['error']}[/red]")
+    if row.get("output_path"):
+        console.print(f"{row['output_path']}")
+    raw = str(row.get("script") or "").strip()
+    if not raw:
+        return
+    try:
+        script = LyricsScript.model_validate_json(raw)
+    except Exception as exc:
+        console.print(f"[red]{exc}[/red]")
+        return
+    if script.bpm:
+        console.print(f"BPM: {script.bpm:.1f}")
+    console.print(tr("cli.lyrics_lines", n=len(script.lines)))
+    table = Table()
+    table.add_column(tr("cli.col.start"), justify="right")
+    table.add_column(tr("cli.col.end"), justify="right")
+    table.add_column(tr("cli.col.title"))
+    for line in script.lines:
+        table.add_row(
+            fmt_timecode_ms(line.start),
+            fmt_timecode_ms(line.end),
+            line.text[:80],
+        )
+    console.print(table)
+
+
+@lyrics_app.command("show", help=tr("cli.lyrics_show_help"))
+def lyrics_show(ctx: typer.Context, lyric_id: str) -> None:
+    """Show a lyric video and its timed lines."""
+    conn = connect(_settings(ctx).db_path, check_same_thread=False)
+    try:
+        row = repo.get_lyric_video(conn, lyric_id)
+        if row is None:
+            console.print(f"[red]{tr('api.lyric_not_found')}[/red]")
+            raise typer.Exit(code=1)
+        _print_lyric(conn, row)
+    finally:
+        conn.close()
+
+
+@lyrics_app.command("render", help=tr("cli.lyrics_render_help"))
+def lyrics_render(ctx: typer.Context, lyric_id: str) -> None:
+    """Render a lyric video to MP4."""
+    from .worker import process_until_done
+
+    settings = _settings(ctx)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        row = repo.get_lyric_video(conn, lyric_id)
+        if row is None:
+            console.print(f"[red]{tr('api.lyric_not_found')}[/red]")
+            raise typer.Exit(code=1)
+        if not str(row.get("script") or "").strip():
+            console.print(f"[red]{tr('lyric.script_missing')}[/red]")
+            raise typer.Exit(code=1)
+        repo.update_lyric_video(
+            conn,
+            lyric_id,
+            status="rendering",
+            stage=tr("worker.lyric_queued"),
+            progress=0.0,
+            error="",
+        )
+        job = jobs.enqueue(conn, kind="lyrics_render", lyric_id=lyric_id, payload={})
+    finally:
+        conn.close()
+    result = process_until_done(settings, job_id=job["id"])
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        row = repo.get_lyric_video(conn, lyric_id) or row
+    finally:
+        conn.close()
+    if result["status"] != "done":
+        console.print(
+            f"[red]{tr('cli.failed', error=result.get('error') or tr('cli.unknown'))}[/red]"
+        )
+        raise typer.Exit(code=1)
+    console.print(
+        tr(
+            "cli.lyrics_rendered",
+            path=row.get("output_path") or "",
+            duration=float(row.get("duration") or 0.0),
+        )
+    )
+
+
+@lyrics_app.command("delete", help=tr("cli.lyrics_delete_help"))
+def lyrics_delete(ctx: typer.Context, lyric_id: str) -> None:
+    """Delete a lyric video and its files."""
+    settings = _settings(ctx)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        row = repo.get_lyric_video(conn, lyric_id)
+        if row is None:
+            console.print(f"[red]{tr('api.lyric_not_found')}[/red]")
+            raise typer.Exit(code=1)
+        for key in ("output_path", "poster_path"):
+            value = row.get(key)
+            if value:
+                Path(value).unlink(missing_ok=True)
+        jobs.cancel_for_lyric(conn, lyric_id)
+        repo.delete_lyric_video(conn, lyric_id)
+    finally:
+        conn.close()
+    shutil.rmtree(settings.lyrics_dir / lyric_id, ignore_errors=True)
+    console.print(f"[green]{tr('cli.lyrics_deleted', id=lyric_id)}[/green]")
+
+
 def _exec_cinetic_tool(settings, module: str, args: list[str]) -> None:
     """Exécute un script Cinetic vendu dans le paquet et propage le code de sortie."""
     import subprocess

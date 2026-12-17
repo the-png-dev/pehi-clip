@@ -35,7 +35,18 @@ from . import __version__, ai_config, i18n, jobs, publications, repo, subtitle_e
 from .ai import AiClient
 from .config import Settings
 from .db import connect, init_db
-from .errors import AiError, PehiError, RenderError
+from .errors import AiError, MediaError, PehiError, RenderError
+from .lyrics import audio as lyric_audio_mod
+from .lyrics import timeline as lyric_timeline_mod
+from .lyrics.models import LyricsScript as LyricScriptModel
+from .lyrics.presets import DEFAULT_STYLE as LYRIC_DEFAULT_STYLE
+from .lyrics.presets import (
+    LYRIC_FORMATS,
+    LYRIC_FPS,
+)
+from .lyrics.presets import STYLE_PRESETS as LYRIC_STYLES
+from .lyrics.presets import format_catalog as lyric_format_catalog
+from .lyrics.presets import style_catalog as lyric_style_catalog
 from .models import Segment
 from .motion import assets as motion_assets
 from .motion import autoresources as motion_autoresources
@@ -72,6 +83,7 @@ from .schemas import (
     ClipCreate,
     ClipPatch,
     LanguagePatch,
+    LyricPatch,
     MomentPatch,
     MotionCreate,
     MotionPatch,
@@ -313,6 +325,53 @@ def create_app(
         data.pop("poster_path", None)
         return data
 
+    def lyric_out(row: dict) -> dict:
+        data = dict(row)
+        raw_script = data.get("script") or ""
+        script_data = None
+        line_count = 0
+        word_count = 0
+        if raw_script:
+            try:
+                script = (
+                    LyricScriptModel.model_validate_json(raw_script)
+                    if isinstance(raw_script, str)
+                    else LyricScriptModel.model_validate(raw_script)
+                )
+                script_data = script.model_dump()
+                line_count = len(script.lines)
+                word_count = script.total_words
+            except Exception:
+                script_data = None
+        data["script"] = script_data
+        data["line_count"] = line_count
+        data["word_count"] = word_count
+        total_duration = float(row.get("duration_s") or 0.0)
+        raw_sequences = row.get("sequences") or "[]"
+        try:
+            parsed_sequences = (
+                json.loads(raw_sequences) if isinstance(raw_sequences, str) else raw_sequences
+            )
+        except Exception:
+            parsed_sequences = []
+        sequences = lyric_timeline_mod.normalize_sequences(parsed_sequences, total_duration)
+        data["sequences"] = sequences
+        data["has_sequences"] = bool(sequences)
+        data["render_duration"] = lyric_timeline_mod.sequences_duration(
+            sequences, total_duration
+        )
+        has_audio = bool(row.get("audio_path"))
+        data["has_audio"] = has_audio
+        data["audio_url"] = f"/api/lyrics/{data['id']}/audio" if has_audio else ""
+        ready = data.get("status") == "ready" and row.get("output_path")
+        data["output_url"] = f"/api/lyrics/{data['id']}/file" if ready else ""
+        data["poster_url"] = (
+            f"/api/lyrics/{data['id']}/poster" if row.get("poster_path") else ""
+        )
+        for key in ("source_path", "audio_path", "output_path", "poster_path"):
+            data.pop(key, None)
+        return data
+
     def motion_asset_out(asset: dict) -> dict:
         data = dict(asset)
         data["url"] = f"/api/motion/{data['motion_id']}/assets/{data['id']}"
@@ -408,6 +467,12 @@ def create_app(
         if film is None:
             raise HTTPException(404, i18n.tr("api.motion_not_found"))
         return film
+
+    def require_lyric(conn, lyric_id: str) -> dict:
+        row = repo.get_lyric_video(conn, lyric_id)
+        if row is None:
+            raise HTTPException(404, i18n.tr("api.lyric_not_found"))
+        return row
 
     def clip_segments(conn, project_id: str) -> list[Segment]:
         return [
@@ -506,6 +571,18 @@ def create_app(
                 "asset_max_mb": settings.motion_asset_max_mb,
                 "providers": motion_resources.provider_catalog(settings, conn),
                 "resources_enabled": True,
+            },
+            "lyrics": {
+                "styles": lyric_style_catalog(),
+                "formats": lyric_format_catalog(),
+                "fps": list(LYRIC_FPS),
+                "defaults": {
+                    "style": LYRIC_DEFAULT_STYLE,
+                    "format": "9:16",
+                    "fps": settings.lyrics_fps if settings.lyrics_fps in LYRIC_FPS else 30,
+                },
+                "max_audio_mb": settings.lyrics_max_audio_mb,
+                "max_duration_s": settings.lyrics_max_duration_s,
             },
         }
 
@@ -2029,6 +2106,331 @@ def create_app(
         return FileResponse(
             path, media_type="image/jpeg", headers={"Cache-Control": "no-store"}
         )
+
+    # -------------------------------------------------------------- studio lyrics
+    def _lyric_language(value: object) -> str:
+        raw = str(value or "").strip().lower().replace("_", "-")
+        if raw in ("", "auto", "detect"):
+            return ""
+        tag = re.split(r"[^a-z]", raw, maxsplit=1)[0] if raw else ""
+        return tag[:8] if re.fullmatch(r"[a-z]{2,8}", tag or "") else ""
+
+    def _lyric_active_job(conn, lyric_id: str) -> dict | None:
+        return jobs.active_lyric_job(conn, lyric_id)
+
+    @app.get("/api/lyrics")
+    def list_lyrics(limit: int = 100, conn=Depends(get_conn)) -> dict:
+        return {
+            "lyrics": [
+                lyric_out(item) for item in repo.list_lyric_videos(conn, limit)
+            ]
+        }
+
+    @app.post("/api/lyrics", status_code=201)
+    async def create_lyric(
+        title: str = Form(""),
+        style: str = Form(""),
+        format: str = Form(""),
+        fps: int = Form(0),
+        language: str = Form(""),
+        start_s: float = Form(0.0),
+        end_s: float = Form(0.0),
+        auto_render: bool = Form(True),
+        file: UploadFile = File(...),
+        conn=Depends(get_conn),
+    ) -> dict:
+        if not file.filename:
+            raise HTTPException(400, i18n.tr("api.lyric_upload_single"))
+        clean_style = str(style or LYRIC_DEFAULT_STYLE).strip().lower() or LYRIC_DEFAULT_STYLE
+        if clean_style not in LYRIC_STYLES:
+            raise HTTPException(
+                400, i18n.tr("schema.lyric_unknown_style", value=clean_style[:24])
+            )
+        clean_format = str(format or "9:16").strip()
+        if clean_format not in LYRIC_FORMATS:
+            raise HTTPException(400, i18n.tr("schema.lyric_bad_format", value=clean_format))
+        rate = int(fps or settings.lyrics_fps or 30)
+        if rate not in LYRIC_FPS:
+            raise HTTPException(400, i18n.tr("schema.lyric_bad_fps"))
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in AUDIO_SUFFIXES and suffix not in VIDEO_SUFFIXES:
+            raise HTTPException(
+                400, i18n.tr("api.unsupported_audio_format", suffix=suffix or "?")
+            )
+        clean_language = _lyric_language(language)
+        fallback_title = (
+            Path(file.filename or "").stem.replace("_", " ").replace("-", " ").strip()
+        )
+        clean_title = (
+            " ".join(title.split())[:120]
+            or fallback_title[:120]
+            or i18n.tr("api.lyric_default_title")
+        )
+        row = repo.create_lyric_video(
+            conn,
+            title=clean_title,
+            language=clean_language,
+            format=clean_format,
+            fps=rate,
+            style=clean_style,
+        )
+        lyric_id = row["id"]
+        folder = settings.lyrics_dir / lyric_id
+        source = folder / f"source{suffix}"
+        limit = max(1, int(settings.lyrics_max_audio_mb)) * 1024 * 1024
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            written = 0
+            with source.open("wb") as handle:
+                while chunk := await file.read(4 * CHUNK):
+                    written += len(chunk)
+                    if written > limit:
+                        raise HTTPException(
+                            413,
+                            i18n.tr(
+                                "api.lyric_source_too_large",
+                                max=f"{int(settings.lyrics_max_audio_mb)}",
+                            ),
+                        )
+                    handle.write(chunk)
+            await file.close()
+            if written == 0:
+                raise HTTPException(400, i18n.tr("api.empty_file"))
+            total = lyric_audio_mod.source_duration(source)
+            limit_s = float(settings.lyrics_max_duration_s or 0.0)
+            if limit_s > 0 and total > limit_s + 0.05:
+                raise MediaError(
+                    i18n.tr("lyric.duration_too_long", max=f"{limit_s:.0f}")
+                )
+            working = folder / "audio.m4a"
+            duration = lyric_audio_mod.prepare_audio(source, working)
+            initial_sequences: list[dict[str, float]] = []
+            if start_s > 0 or end_s > 0:
+                seq_start = max(0.0, float(start_s))
+                seq_end = float(end_s) if end_s > 0 else duration
+                initial_sequences = [
+                    {"start": min(seq_start, duration), "end": min(seq_end, duration)}
+                ]
+            sequences = lyric_timeline_mod.normalize_sequences(initial_sequences, duration)
+            repo.update_lyric_video(
+                conn,
+                lyric_id,
+                source_path=str(source),
+                audio_path=str(working),
+                start_s=0.0,
+                end_s=round(duration, 3),
+                duration_s=round(duration, 3),
+                sequences=sequences,
+                status="queued",
+                stage="",
+                progress=0.0,
+                error="",
+            )
+            job = jobs.enqueue(
+                conn,
+                kind="lyrics_transcribe",
+                lyric_id=lyric_id,
+                payload={"render": bool(auto_render)},
+            )
+        except Exception:
+            jobs.cancel_for_lyric(conn, lyric_id)
+            repo.delete_lyric_video(conn, lyric_id)
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        updated = repo.get_lyric_video(conn, lyric_id) or row
+        return {"lyric": lyric_out(updated), "job": job}
+
+    @app.get("/api/lyrics/{lyric_id}")
+    def get_lyric(lyric_id: str, conn=Depends(get_conn)) -> dict:
+        row = require_lyric(conn, lyric_id)
+        job = _lyric_active_job(conn, lyric_id) or jobs.latest_lyric_job(conn, lyric_id)
+        return {"lyric": lyric_out(row), "job": job}
+
+    @app.patch("/api/lyrics/{lyric_id}")
+    def patch_lyric(lyric_id: str, body: LyricPatch, conn=Depends(get_conn)) -> dict:
+        row = require_lyric(conn, lyric_id)
+        if row["status"] in ("processing", "rendering") or _lyric_active_job(conn, lyric_id):
+            raise HTTPException(409, i18n.tr("api.lyric_busy"))
+        fields = body.model_dump(exclude_unset=True, exclude_none=True)
+        if not fields:
+            return {
+                "lyric": lyric_out(row),
+                "job": _lyric_active_job(conn, lyric_id)
+                or jobs.latest_lyric_job(conn, lyric_id),
+            }
+        updates: dict[str, Any] = {}
+        if "title" in fields:
+            updates["title"] = fields["title"]
+        if "language" in fields:
+            updates["language"] = _lyric_language(fields["language"])
+        if "style" in fields:
+            updates["style"] = fields["style"]
+        if "format" in fields:
+            updates["format"] = fields["format"]
+        if "fps" in fields:
+            updates["fps"] = fields["fps"]
+        if "sequences" in fields and fields["sequences"] is not None:
+            total_duration = float(row.get("duration_s") or 0.0)
+            updates["sequences"] = lyric_timeline_mod.normalize_sequences(
+                fields["sequences"], total_duration
+            )
+
+        script_json = str(row.get("script") or "").strip()
+        existing: LyricScriptModel | None = None
+        if script_json:
+            try:
+                existing = LyricScriptModel.model_validate_json(script_json)
+            except Exception:
+                existing = None
+        if fields.get("lines") is not None:
+            style_new = updates.get("style") or row["style"]
+            title_new = updates.get("title") or row["title"]
+            language_new = updates.get("language", row["language"]) or ""
+            script = lyric_timeline_mod.retime_script(
+                existing,
+                fields["lines"],
+                title=title_new,
+                style=style_new,
+                language=language_new,
+                duration=float(row.get("duration_s") or 0.0),
+            )
+            updates["script"] = script.model_dump()
+            updates["style"] = script.style
+        elif existing is not None and any(k in updates for k in ("style", "title", "language")):
+            data = existing.model_dump()
+            data["title"] = updates.get("title", existing.title)
+            data["style"] = updates.get("style", existing.style)
+            data["language"] = updates.get("language", existing.language)
+            data["duration"] = round(float(row.get("duration_s") or existing.duration), 3)
+            try:
+                updates["script"] = LyricScriptModel.model_validate(data).model_dump()
+            except ValueError:
+                pass
+        visual_changed = any(
+            k in updates for k in ("script", "style", "format", "fps", "sequences")
+        )
+        if visual_changed and (updates.get("script") or row.get("script")):
+            updates.update(status="planned", error="", stage="", progress=0.0)
+            jobs.cancel_for_lyric(conn, lyric_id)
+        repo.update_lyric_video(conn, lyric_id, **updates)
+        updated = repo.get_lyric_video(conn, lyric_id) or row
+        return {
+            "lyric": lyric_out(updated),
+            "job": _lyric_active_job(conn, lyric_id)
+            or jobs.latest_lyric_job(conn, lyric_id),
+        }
+
+    @app.post("/api/lyrics/{lyric_id}/transcribe")
+    def transcribe_lyric(lyric_id: str, conn=Depends(get_conn)) -> dict:
+        row = require_lyric(conn, lyric_id)
+        if row["status"] in ("processing", "rendering") or _lyric_active_job(conn, lyric_id):
+            raise HTTPException(409, i18n.tr("api.lyric_busy"))
+        jobs.cancel_for_lyric(conn, lyric_id)
+        repo.update_lyric_video(
+            conn,
+            lyric_id,
+            status="processing",
+            stage=i18n.tr("worker.lyric_transcribing"),
+            progress=0.02,
+            error="",
+        )
+        job = jobs.enqueue(
+            conn,
+            kind="lyrics_transcribe",
+            lyric_id=lyric_id,
+            payload={"render": False},
+        )
+        updated = repo.get_lyric_video(conn, lyric_id) or row
+        return {"lyric": lyric_out(updated), "job": job}
+
+    @app.post("/api/lyrics/{lyric_id}/render")
+    def render_lyric(lyric_id: str, conn=Depends(get_conn)) -> dict:
+        row = require_lyric(conn, lyric_id)
+        if row["status"] in ("processing", "rendering") or _lyric_active_job(conn, lyric_id):
+            raise HTTPException(409, i18n.tr("api.lyric_busy"))
+        raw_script = str(row.get("script") or "").strip()
+        if not raw_script:
+            raise HTTPException(400, i18n.tr("lyric.script_missing"))
+        try:
+            LyricScriptModel.model_validate_json(raw_script)
+        except Exception as exc:
+            raise HTTPException(
+                400, i18n.tr("lyric.script_invalid", detail=str(exc)[:240])
+            ) from exc
+        jobs.cancel_for_lyric(conn, lyric_id)
+        repo.update_lyric_video(
+            conn,
+            lyric_id,
+            status="rendering",
+            stage=i18n.tr("worker.lyric_queued"),
+            progress=0.0,
+            error="",
+        )
+        job = jobs.enqueue(conn, kind="lyrics_render", lyric_id=lyric_id, payload={})
+        updated = repo.get_lyric_video(conn, lyric_id) or row
+        return {"lyric": lyric_out(updated), "job": job}
+
+    @app.delete("/api/lyrics/{lyric_id}")
+    def delete_lyric(lyric_id: str, conn=Depends(get_conn)) -> dict:
+        row = require_lyric(conn, lyric_id)
+        if row["status"] in ("processing", "rendering") or _lyric_active_job(conn, lyric_id):
+            raise HTTPException(409, i18n.tr("api.lyric_busy"))
+        _unlink(row.get("output_path"))
+        _unlink(row.get("poster_path"))
+        jobs.cancel_for_lyric(conn, lyric_id)
+        repo.delete_lyric_video(conn, lyric_id)
+        shutil.rmtree(settings.lyrics_dir / lyric_id, ignore_errors=True)
+        return {"ok": True}
+
+    @app.get("/api/lyrics/{lyric_id}/file")
+    def lyric_file(lyric_id: str, request: Request, conn=Depends(get_conn)) -> Any:
+        row = require_lyric(conn, lyric_id)
+        path = Path(row.get("output_path") or "")
+        if row["status"] != "ready" or not path.is_file():
+            raise HTTPException(404, i18n.tr("api.clip_not_rendered"))
+        return _range_response(path, request)
+
+    @app.get("/api/lyrics/{lyric_id}/poster")
+    def lyric_poster(lyric_id: str, conn=Depends(get_conn)) -> Any:
+        row = require_lyric(conn, lyric_id)
+        path = Path(row.get("poster_path") or "")
+        if not path.is_file():
+            raise HTTPException(404, i18n.tr("api.no_thumbnail"))
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/lyrics/{lyric_id}/audio")
+    def lyric_audio(lyric_id: str, request: Request, conn=Depends(get_conn)) -> Any:
+        row = require_lyric(conn, lyric_id)
+        path = Path(row.get("audio_path") or "")
+        if not path.is_file():
+            raise HTTPException(404, i18n.tr("api.no_audio"))
+        return _range_response(path, request)
+
+    @app.get("/api/lyrics/{lyric_id}/waveform")
+    def lyric_waveform(lyric_id: str, points: int = 320, conn=Depends(get_conn)) -> dict:
+        row = require_lyric(conn, lyric_id)
+        audio_path = Path(row.get("audio_path") or "")
+        if not audio_path.is_file():
+            raise HTTPException(404, i18n.tr("api.no_audio"))
+        count = max(40, min(1200, int(points)))
+        cache = settings.lyrics_dir / lyric_id / f"waveform-{count}.json"
+        if cache.is_file():
+            try:
+                cached = json.loads(cache.read_text("utf-8"))
+                if isinstance(cached.get("peaks"), list) and len(cached["peaks"]) == count:
+                    return cached
+            except Exception:
+                pass
+        peaks = lyric_audio_mod.waveform_peaks(audio_path, points=count)
+        payload = {
+            "peaks": peaks,
+            "duration": float(row.get("duration_s") or 0.0),
+        }
+        try:
+            cache.write_text(json.dumps(payload), encoding="utf-8")
+        except OSError:
+            pass
+        return payload
 
     # ------------------------------------------------------------- publications
     @app.get("/api/publications")

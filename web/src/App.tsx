@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, Clapperboard, LayoutGrid, Plus, Settings2 } from "lucide-react";
+import { CalendarClock, Clapperboard, LayoutGrid, Mic2, Plus, Settings2 } from "lucide-react";
 import { Link, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
@@ -9,6 +9,9 @@ import { api } from "./lib/api";
 import { cn } from "./lib/cn";
 import Dashboard from "./pages/Dashboard";
 import Editor from "./pages/Editor";
+import LyricsPage from "./pages/Lyrics";
+import LyricsNew from "./pages/LyricsNew";
+import LyricsVideo from "./pages/LyricsVideo";
 import MotionPage from "./pages/Motion";
 import MotionFilm from "./pages/MotionFilm";
 import MotionNew from "./pages/MotionNew";
@@ -44,6 +47,7 @@ function Shell() {
     { to: "/", label: t("nav.dashboard"), icon: LayoutGrid, end: true },
     { to: "/new", label: t("nav.new"), icon: Plus, end: false },
     { to: "/motion", label: t("nav.motion"), icon: Clapperboard, end: false },
+    { to: "/lyrics", label: t("nav.lyrics"), icon: Mic2, end: false },
     { to: "/publications", label: t("nav.publications"), icon: CalendarClock, end: false },
     { to: "/settings", label: t("nav.settings"), icon: Settings2, end: false },
   ];
@@ -103,10 +107,10 @@ function Shell() {
       </aside>
 
       <div className="min-w-0">
-        <header className="sticky top-0 z-40 flex items-center justify-between gap-2 border-b border-line-soft bg-canvas/85 px-4 py-3 backdrop-blur sm:px-5 lg:hidden">
+        <header className="sticky top-0 z-40 flex items-center justify-between gap-2 border-b border-line-soft bg-canvas/85 px-3 py-3 backdrop-blur sm:px-5 lg:hidden">
           <Brand />
-          <div className="flex items-center gap-2">
-            <LanguageSwitcher className="hidden min-[380px]:inline-flex" />
+          <div className="flex min-w-0 items-center gap-2">
+            <LanguageSwitcher className="hidden min-[480px]:inline-flex" />
             <nav className="flex items-center gap-0 sm:gap-1">
               {nav.map((item) => (
                 <NavLink
@@ -116,12 +120,12 @@ function Shell() {
                   aria-label={item.label}
                   className={({ isActive }) =>
                     cn(
-                      "grid h-8 w-8 place-items-center rounded-full transition-colors sm:h-9 sm:w-9",
+                      "grid h-7 w-7 place-items-center rounded-full transition-colors sm:h-9 sm:w-9",
                       isActive ? "bg-raised text-text" : "text-dim hover:text-text",
                     )
                   }
                 >
-                  <item.icon size={16} />
+                  <item.icon size={15} />
                 </NavLink>
               ))}
             </nav>
@@ -164,6 +168,9 @@ export default function App() {
         <Route path="motion" element={<MotionPage />} />
         <Route path="motion/new" element={<MotionNew />} />
         <Route path="motion/:motionId" element={<MotionFilm />} />
+        <Route path="lyrics" element={<LyricsPage />} />
+        <Route path="lyrics/new" element={<LyricsNew />} />
+        <Route path="lyrics/:lyricId" element={<LyricsVideo />} />
         <Route path="p/:projectId" element={<ProjectPage />} />
         <Route path="p/:projectId/clip/:clipId" element={<Editor />} />
         <Route path="publications" element={<PublicationsPage />} />

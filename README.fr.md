@@ -35,6 +35,16 @@ choisit les passages, ajuste les coupes, lance le rendu.
   est ancrée aux mots et réappliquée au rendu suivant, sans retranscrire.
 - **Publication YouTube et TikTok** : OAuth, upload résumable, `publishAt` natif
   côté YouTube, ordonnanceur local et mode brouillon côté TikTok.
+- **Studio Lyrics (Whisper + Cinetic)** : dépose un morceau ou une voix et
+  obtiens une vidéo lyrics virale du **morceau entier** — Whisper transcrit mot
+  à mot, les lignes sont regroupées puis éditables, et le moteur Cinetic anime
+  chaque mot sur le tempo avec sept styles visuels (`viral`, `neon`, `aura`,
+  `punch`, `cinema`, `karaoke`, `retro`), des fonds procéduraux, un visualiseur
+  réactif à l'audio, les formats 9:16 / 1:1 / 16:9 et un surlignage des mots à
+  l'image près. Un studio waveform permet ensuite d'ajuster les paroles et de
+  choisir les **séquences à garder** (glisser sur la waveform, poignées, hook
+  15 s autour de la tête de lecture) ; le rendu concatène uniquement ces
+  passages et recale les paroles dessus.
 - **Interface bilingue (français / anglais)** avec bascule immédiate ; les
   messages serveur, le diagnostic, les presets de sous-titres et la CLI suivent
   le même choix.
@@ -337,6 +347,65 @@ ses outils HTML sous `src/pehi/motion/cinetic/` sont adaptés de
 [Cinetic Studio](https://github.com/Leonxlnx/cinetic) (MIT © 2026 Leonxlnx) ;
 voir `THIRD_PARTY_NOTICES.md`.
 
+### 8. Studio Lyrics (vidéos lyrics virales)
+
+Un studio dédié aux vidéos lyrics, bâti sur la même transcription Whisper et le
+même moteur de rendu Cinetic. Dépose une piste audio (MP3, M4A, WAV, AAC, OGG,
+FLAC, OPUS) ou un fichier vidéo (son audio est extrait). **Tout le morceau** est
+transcrit et rendu par défaut ; les morceaux sont acceptés jusqu'à
+`LYRICS_MAX_DURATION_S` (600 s par défaut).
+
+- **Whisper mot à mot** : faster-whisper transcrit avec les horodatages des
+  mots, les apostrophes/traits d'union/ponctuations orphelines sont recollés,
+  puis les mots sont regroupés en lignes courtes (4–5 mots) coupées sur les
+  silences et la ponctuation.
+- **Sept styles visuels** : `viral` (capitales grasses, mot actif jaune, barres
+  sur le tempo), `neon` (halo cyan, contour magenta), `aura` (halos pastel,
+  mots flottants), `punch` (crème/corail, mots claqués, tempo marqué), `cinema`
+  (capitales fines, large interlettrage, soulignement), `karaoke` (remplissage
+  progressif mot à mot), `retro` (lignes de scan VHS, aberration chromatique).
+  Chaque style définit la typographie, l'animation du mot actif, le fond, les
+  particules, le grain et la réaction au tempo.
+- **Tempo et réactivité audio** : `rhythm.analyze` de Cinetic fournit le tempo
+  et la grille de temps ; l'analyseur de spectre et la pulsation animent les
+  halos du fond, les barres du visualiseur et les pics du texte. Sans
+  pulsation détectée, l'enveloppe RMS/graves prend le relais.
+- **Formats et sortie** : 9:16 (1080×1920, défaut), 1:1 (1080×1080), 16:9
+  (1920×1080), 30 ou 60 i/s, H.264 + AAC (loudness normalisée à −14 LUFS),
+  poster généré depuis la vidéo rendue.
+- **Édition** : après transcription, modifie le texte, le début et la fin de
+  chaque ligne (les lignes inchangées gardent leurs timings de mots, les lignes
+  modifiées sont redistribuées), change style/format/cadence/langue,
+  retranscris, puis relance le rendu. Les lignes peuvent aussi être saisies à
+  la main si l'audio n'a pas de parole.
+- **Séquences à garder (studio)** : une timeline waveform affiche les pics
+  audio, les blocs de paroles, les blocs de séquences et une tête de lecture
+  synchronisée avec le lecteur audio. Glisse sur la waveform pour garder un
+  passage, déplace un bloc, redimensionne ses poignées (ou ajuste début/fin
+  numériquement), ajoute un hook de 15 s autour de la tête de lecture, ou
+  laisse les séquences vides pour garder tout le morceau. Les séquences sont
+  stockées par rapport au morceau complet ; le script lyrics complet est
+  conservé. Au rendu, les séquences gardées sont extraites avec ffmpeg,
+  concaténées, les paroles sont tronquées puis recalées sur la nouvelle
+  timeline, et l'analyse audio tourne sur la piste concaténée. Modifier les
+  séquences marque la vidéo à re-rendre sans relancer Whisper.
+- **API / jobs / stockage** : table `lyric_videos`, travaux `lyrics_transcribe`
+  et `lyrics_render` dans la même file SQLite et le même worker, fichiers dans
+  `data/lyrics/<id>/` (`source.*`, `audio.m4a`) et `data/lyrics/<id>.mp4` +
+  poster ; endpoints REST sous `/api/lyrics` (`GET`, `POST` multipart, `PATCH`,
+  `POST /render`, `POST /transcribe`, `DELETE`, `GET /file`, `/poster`,
+  `/audio`).
+- **CLI** :
+
+```bash
+uv run pehi lyrics create chanson.mp3 --style neon --format 9:16 --render
+uv run pehi lyrics create chanson.mp4 --style karaoke --start 30 --end 55 --no-render
+uv run pehi lyrics list
+uv run pehi lyrics show <lyric>
+uv run pehi lyrics render <lyric>
+uv run pehi lyrics delete <lyric>
+```
+
 ## Interface
 
 ![Tableau de bord](docs/screenshots/tableau-de-bord.png)
@@ -351,6 +420,8 @@ voir `THIRD_PARTY_NOTICES.md`.
 | **Éditeur** | Points de coupe, format, cadrage, sous-titres animés (preset, animation, halo, position, accent), correction des sous-titres ligne par ligne, aperçu, accroche, watermark, rendu, téléchargement, **publication YouTube / TikTok** |
 | **Motion** | Films motion design IA : brief, contexte/transcription, projet source, format, durée, cadence, palette, musique optionnelle |
 | **Film motion** | Onglets **Édition** (bibliothèque de médias avec recherche web/import + crédits, timeline de scènes template/code, textes, emphase, durée, transition) et **Contexte & marque** (brief, transcription, profil de marque, logo, palette, typographie, kits) ; musique, progression du rendu, aperçu vidéo, téléchargement, régénération avec instruction |
+| **Lyrics** | Vidéos lyrics : dépôt audio/vidéo, titre, style visuel, format, cadence, langue (tout le morceau par défaut) |
+| **Vidéo lyrics** | Studio waveform avec **séquences à garder** (glisser pour garder un passage, poignées, hook 15 s, tête de lecture synchronisée à l'audio), aperçu/lecteur, progression ; onglet **Paroles** (éditeur de lignes horodatées, ajout/suppression) et onglet **Style et format** (style, format, cadence, langue) ; enregistrer, rendre, retranscrire, supprimer |
 | **Publications** | Envois à venir, historique, statuts, annulation et relance, par plateforme |
 | **Réglages** | Langue de l'interface, IA, YouTube, TikTok, Whisper, montage, diagnostic, commandes |
 
@@ -378,6 +449,10 @@ uv run pehi motion create "<brief>" --format 9:16 --duration 18 --palette coral 
 uv run pehi motion list                     # films motion
 uv run pehi motion show <film>              # scènes et transitions
 uv run pehi motion render <film>            # rendu MP4
+uv run pehi lyrics create chanson.mp3 --style viral --format 9:16 --render
+uv run pehi lyrics list                     # vidéos lyrics
+uv run pehi lyrics show <lyric>             # lignes horodatées
+uv run pehi lyrics render <lyric>           # rendu MP4
 uv run pehi doctor                          # ffmpeg, IA, Whisper, disque
 uv run pehi clean [--all]                   # caches (et médias)
 
@@ -421,6 +496,9 @@ uv run pehi --lang en list                  # sortie anglaise
 | `MOTION_AI_MAX_TOKENS` | `7000` | budget de sortie IA en mode Cinetic (code custom) |
 | `MOTION_FLATICON_API_KEY` | — | clé API Flaticon optionnelle pour la recherche d'icônes (ou saisie dans le panneau Médias) |
 | `MOTION_AUTO_RESOURCES` | `true` | lors du planning, l'IA choisit et télécharge seule les icônes/images web utiles |
+| `LYRICS_FPS` | `30` | cadence par défaut du Studio Lyrics (`30` ou `60`) |
+| `LYRICS_MAX_AUDIO_MB` | `80` | limite d'envoi de la source lyrics (audio ou vidéo) |
+| `LYRICS_MAX_DURATION_S` | `600` | durée maximale d'un morceau accepté par le Studio Lyrics |
 | `DATA_DIR` / `DB_PATH` | `data` / `data/pehi.sqlite` | stockage local |
 | `PEHI_LANG` | — | langue de repli de la CLI et de l'API (`en`/`fr`) ; sinon le réglage de l'interface |
 
@@ -479,6 +557,12 @@ src/pehi/
 │  ├─ transitions.py composition fx entre scènes
 │  ├─ render.py      images Skia → ffmpeg, mix audio, poster, aperçu
 │  └─ cinetic/       noyau Skia/HarfBuzz/OpenCV adapté de Cinetic (MIT)
+├─ lyrics/
+│  ├─ models.py      script lyrics, lignes, mots, validation
+│  ├─ presets.py     7 styles visuels, formats, palettes
+│  ├─ timeline.py    mots Whisper → lignes, retiming, séquences gardées + recalage
+│  ├─ audio.py       audio de travail AAC, sondes de durée, waveform
+│  └─ render.py      analyse tempo/spectre, moteur de rendu lyrics Skia → ffmpeg
 ├─ ai/
 │  ├─ client.py      OpenAI-compatible : OpenCode Go, DeepSeek
 │  └─ mock.py        analyse heuristique hors-ligne

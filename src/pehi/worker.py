@@ -17,7 +17,10 @@ from . import ai_config as ai_config_mod
 from . import i18n, jobs, publications, repo
 from .config import Settings
 from .db import connect
-from .errors import PehiError
+from .errors import MediaError, PehiError, TranscribeError
+from .lyrics import render as lyric_render_mod
+from .lyrics import timeline as lyric_timeline_mod
+from .lyrics.models import LyricsScript
 from .models import Segment
 from .motion import autoresources as motion_autoresources_mod
 from .motion import context as motion_context_mod
@@ -430,6 +433,184 @@ class Worker:
         jobs.finish(self.conn, job["id"], status="done")
         log.info("film motion %s rendu en %.1f s", motion_id, result["duration"])
 
+    # -------------------------------------------------------------- studio lyrics
+    def run_lyrics_transcribe(self, job: dict) -> None:
+        lyric_id = job.get("lyric_id") or ""
+        row = repo.get_lyric_video(self.conn, lyric_id)
+        if row is None:
+            jobs.finish(
+                self.conn,
+                job["id"],
+                status="failed",
+                error=i18n.tr("worker.lyric_deleted"),
+            )
+            return
+        payload = job.get("payload") or {}
+        auto_render = bool(payload.get("render"))
+        repo.update_lyric_video(
+            self.conn,
+            lyric_id,
+            status="processing",
+            stage=i18n.tr("worker.lyric_transcribing"),
+            progress=0.02,
+            error="",
+        )
+        self._job_progress(
+            job["id"],
+            0.02,
+            i18n.tr("worker.lyric_transcribing"),
+            i18n.tr("worker.lyric_transcribing"),
+        )
+
+        def progress(ratio: float, message: str) -> None:
+            mapped = 0.04 + max(0.0, min(1.0, ratio)) * 0.9
+            repo.update_lyric_video(
+                self.conn, lyric_id, status="processing", stage=message, progress=mapped
+            )
+            self._job_progress(job["id"], mapped, message)
+
+        audio_path = Path(str(row.get("audio_path") or ""))
+        if not audio_path.is_file():
+            raise MediaError(i18n.tr("lyric.audio_invalid"))
+        language_raw = str(row.get("language") or "").strip().lower()
+        language = None if language_raw in ("", "auto") else language_raw
+        try:
+            segments, detected = transcribe_mod.transcribe(
+                self.settings,
+                audio_path,
+                duration=float(row.get("duration_s") or 0.0),
+                language=language,
+                on_progress=progress,
+            )
+        except TranscribeError as exc:
+            if str(exc).strip() == i18n.tr("transcribe.no_speech"):
+                raise TranscribeError(i18n.tr("lyric.no_speech")) from exc
+            raise
+        script = lyric_timeline_mod.build_script(
+            segments,
+            title=str(row.get("title") or "Lyrics"),
+            style=str(row.get("style") or "viral"),
+            language=detected or (language or ""),
+            duration=float(row.get("duration_s") or 0.0),
+        )
+        if not script.lines:
+            raise TranscribeError(i18n.tr("lyric.no_speech"))
+        repo.update_lyric_video(
+            self.conn,
+            lyric_id,
+            script=script.model_dump(),
+            detected_language=detected or "",
+            status="planned",
+            stage=i18n.tr("worker.lyric_transcribed", n=len(script.lines)),
+            progress=1.0,
+            error="",
+        )
+        jobs.finish(self.conn, job["id"], status="done")
+        log.info(
+            "vidéo lyrics %s transcrite (%d lignes, %.1f s)",
+            lyric_id,
+            len(script.lines),
+            float(row.get("duration_s") or 0.0),
+        )
+        if auto_render:
+            repo.update_lyric_video(
+                self.conn,
+                lyric_id,
+                status="rendering",
+                stage=i18n.tr("worker.lyric_queued"),
+                progress=0.0,
+                error="",
+            )
+            jobs.enqueue(self.conn, kind="lyrics_render", lyric_id=lyric_id, payload={})
+
+    def run_lyrics_render(self, job: dict) -> None:
+        lyric_id = job.get("lyric_id") or ""
+        row = repo.get_lyric_video(self.conn, lyric_id)
+        if row is None:
+            jobs.finish(
+                self.conn,
+                job["id"],
+                status="failed",
+                error=i18n.tr("worker.lyric_deleted"),
+            )
+            return
+        raw_script = str(row.get("script") or "").strip()
+        if not raw_script:
+            message = i18n.tr("lyric.script_missing")
+            jobs.finish(self.conn, job["id"], status="failed", error=message)
+            repo.update_lyric_video(
+                self.conn,
+                lyric_id,
+                status="failed",
+                stage=i18n.tr("worker.failed"),
+                error=message,
+            )
+            return
+        try:
+            script = LyricsScript.model_validate_json(raw_script)
+        except Exception as exc:
+            message = i18n.tr("lyric.script_invalid", detail=str(exc)[:200])
+            jobs.finish(self.conn, job["id"], status="failed", error=message)
+            repo.update_lyric_video(
+                self.conn,
+                lyric_id,
+                status="failed",
+                stage=i18n.tr("worker.failed"),
+                error=message,
+            )
+            return
+        repo.update_lyric_video(
+            self.conn,
+            lyric_id,
+            status="rendering",
+            stage=i18n.tr("worker.lyric_rendering"),
+            progress=0.01,
+            error="",
+        )
+        self._job_progress(
+            job["id"], 0.01, i18n.tr("worker.lyric_rendering"), i18n.tr("worker.preparing")
+        )
+
+        def progress(ratio: float, message: str) -> None:
+            repo.update_lyric_video(self.conn, lyric_id, progress=ratio, stage=message)
+            self._job_progress(job["id"], ratio, message)
+
+        raw_sequences = row.get("sequences") or "[]"
+        try:
+            sequences = (
+                json.loads(raw_sequences) if isinstance(raw_sequences, str) else raw_sequences
+            )
+        except Exception:
+            sequences = []
+        if not isinstance(sequences, list):
+            sequences = []
+        try:
+            result = lyric_render_mod.render_lyrics(
+                self.settings,
+                lyric=row,
+                script=script,
+                audio_path=row.get("audio_path") or None,
+                sequences=sequences,
+                on_progress=progress,
+            )
+        except Exception:
+            repo.update_lyric_video(self.conn, lyric_id, status="failed")
+            raise
+        repo.update_lyric_video(
+            self.conn,
+            lyric_id,
+            status="ready",
+            stage=i18n.tr("worker.lyric_ready"),
+            progress=1.0,
+            output_path=result["output_path"],
+            poster_path=result["poster_path"],
+            duration=result["duration"],
+            rendered_at=now_iso(),
+            error="",
+        )
+        jobs.finish(self.conn, job["id"], status="done")
+        log.info("vidéo lyrics %s rendue en %.1f s", lyric_id, result["duration"])
+
     # ------------------------------------------------------------------ boucle
     def process(self, job: dict) -> None:
         log.info("travail %s (%s) pour %s", job["id"], job["kind"], job["project_id"])
@@ -446,6 +627,10 @@ class Worker:
                     self.run_motion_plan(job)
                 elif job["kind"] == "motion_render":
                     self.run_motion_render(job)
+                elif job["kind"] == "lyrics_transcribe":
+                    self.run_lyrics_transcribe(job)
+                elif job["kind"] == "lyrics_render":
+                    self.run_lyrics_render(job)
                 else:
                     jobs.finish(
                         self.conn,
@@ -479,6 +664,14 @@ class Worker:
             repo.update_motion_film(
                 self.conn,
                 job["motion_id"],
+                status="failed",
+                stage=i18n.tr("worker.failed"),
+                error=message[:800],
+            )
+        if job["kind"] in ("lyrics_transcribe", "lyrics_render") and job.get("lyric_id"):
+            repo.update_lyric_video(
+                self.conn,
+                job["lyric_id"],
                 status="failed",
                 stage=i18n.tr("worker.failed"),
                 error=message[:800],
