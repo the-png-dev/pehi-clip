@@ -402,7 +402,7 @@ def clean(
     settings = _settings(ctx)
     settings.ensure_dirs()
     if everything:
-        for folder in (settings.media_dir, settings.clips_dir):
+        for folder in (settings.media_dir, settings.clips_dir, settings.motion_dir):
             for child in folder.iterdir():
                 if child.is_dir():
                     shutil.rmtree(child, ignore_errors=True)
@@ -469,6 +469,392 @@ def _print_project(conn, project_id: str) -> None:
                 clip.get("output_path") or "—",
             )
         console.print(table)
+
+
+motion_app = typer.Typer(
+    add_completion=False, no_args_is_help=True, help=tr("cli.motion_help")
+)
+app.add_typer(motion_app, name="motion")
+
+
+@motion_app.command("create", help=tr("cli.motion_create_help"))
+def motion_create(
+    ctx: typer.Context,
+    brief: str = typer.Argument(..., help=tr("cli.motion_brief_argument")),
+    title: str = typer.Option("", help=tr("cli.motion_title_option")),
+    format: str = typer.Option("16:9", help=tr("cli.motion_format_option")),
+    duration: float = typer.Option(0.0, help=tr("cli.motion_duration_option")),
+    fps: int = typer.Option(0, help=tr("cli.motion_fps_option")),
+    lang: str = typer.Option("", help=tr("cli.motion_lang_option")),
+    palette: str = typer.Option("", help=tr("cli.motion_palette_option")),
+    context: str = typer.Option("", help=tr("cli.motion_context_option")),
+    mode: str = typer.Option("cinetic", help=tr("cli.motion_mode_option")),
+    plan: bool = typer.Option(True, "--plan/--no-plan", help=tr("cli.motion_no_plan_option")),
+    render_film: bool = typer.Option(
+        False, "--render/--no-render", help=tr("cli.motion_render_option")
+    ),
+) -> None:
+    """Create a motion film and generate its script."""
+    from .motion.catalog import FORMATS, FPS_OPTIONS
+    from .motion.models import MotionScript
+    from .motion.palettes import PALETTES
+    from .worker import process_until_done
+
+    settings = _settings(ctx)
+    clean_brief = " ".join(brief.split())
+    if len(clean_brief) < 20:
+        raise typer.BadParameter(tr("schema.motion_brief_short", min=20))
+    if format not in FORMATS:
+        raise typer.BadParameter(tr("schema.unknown_format", value=format))
+    if palette and palette not in PALETTES:
+        raise typer.BadParameter(tr("schema.motion_unknown_palette", value=palette))
+    if mode not in ("cinetic", "templates"):
+        raise typer.BadParameter(tr("cli.motion_mode_error"))
+    target = duration or settings.motion_default_duration_s
+    if not settings.motion_min_duration_s <= target <= settings.motion_max_duration_s:
+        raise typer.BadParameter(
+            tr(
+                "schema.motion_bad_duration_range",
+                min=f"{settings.motion_min_duration_s:.0f}",
+                max=f"{settings.motion_max_duration_s:.0f}",
+            )
+        )
+    rate = fps or settings.motion_fps
+    if rate not in FPS_OPTIONS:
+        raise typer.BadParameter(tr("schema.motion_bad_fps"))
+    clean_title = " ".join(title.split()) or (
+        clean_brief[:64] if len(clean_brief) <= 64 else clean_brief[:64].rsplit(" ", 1)[0] + "…"
+    )
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        language = (lang.strip() or i18n.get_ui_language(conn) or "en").lower()
+        film = repo.create_motion_film(
+            conn,
+            title=clean_title,
+            brief=clean_brief,
+            context=context.strip(),
+            language=language,
+            format=format,
+            duration_s=target,
+            fps=rate,
+            palette_id=palette,
+            mode=mode,
+        )
+        assert film is not None
+        job = None
+        if plan:
+            repo.update_motion_film(
+                conn, film["id"], status="planning", stage=tr("worker.motion_planning"), progress=0.02
+            )
+            job = jobs.enqueue(conn, kind="motion_plan", motion_id=film["id"], payload={})
+    finally:
+        conn.close()
+
+    console.print(tr("cli.motion_created", id=film["id"], title=film["title"]))
+    if not plan:
+        return
+    assert job is not None
+    console.print(tr("cli.motion_planning"))
+    result = process_until_done(settings, job_id=job["id"])
+    if result["status"] != "done":
+        console.print(
+            f"[red]{tr('cli.failed', error=result.get('error') or tr('cli.unknown'))}[/red]"
+        )
+        raise typer.Exit(code=1)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        film = repo.get_motion_film(conn, film["id"]) or film
+    finally:
+        conn.close()
+    try:
+        script = MotionScript.model_validate_json(film.get("script") or "{}")
+        console.print(
+            tr("cli.motion_planned", scenes=len(script.scenes), duration=script.total_duration)
+        )
+    except Exception:
+        pass
+    if not render_film:
+        return
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        repo.update_motion_film(
+            conn, film["id"], status="rendering", stage=tr("worker.motion_queued"), progress=0.0
+        )
+        render_job = jobs.enqueue(conn, kind="motion_render", motion_id=film["id"], payload={})
+    finally:
+        conn.close()
+    result = process_until_done(settings, job_id=render_job["id"])
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        film = repo.get_motion_film(conn, film["id"]) or film
+    finally:
+        conn.close()
+    if result["status"] != "done":
+        console.print(
+            f"[red]{tr('cli.failed', error=result.get('error') or tr('cli.unknown'))}[/red]"
+        )
+        raise typer.Exit(code=1)
+    console.print(
+        tr(
+            "cli.motion_rendered",
+            path=film.get("output_path") or "",
+            duration=float(film.get("duration") or 0),
+        )
+    )
+
+
+@motion_app.command("list", help=tr("cli.motion_list_help"))
+def motion_list(ctx: typer.Context) -> None:
+    """List motion films."""
+    conn = connect(_settings(ctx).db_path, check_same_thread=False)
+    try:
+        films = repo.list_motion_films(conn)
+    finally:
+        conn.close()
+    if not films:
+        console.print(f"[dim]{tr('cli.motion_none')}[/dim]")
+        return
+    table = Table(title=tr("cli.motion_help"))
+    table.add_column(tr("cli.col.id"))
+    table.add_column(tr("cli.col.title"))
+    table.add_column(tr("cli.col.format"))
+    table.add_column(tr("cli.col.duration"), justify="right")
+    table.add_column(tr("cli.col.status"))
+    for film in films:
+        table.add_row(
+            film["id"],
+            film["title"][:42],
+            film["format"],
+            friendly_duration(float(film.get("duration") or film.get("duration_s") or 0)),
+            _status(film["status"]),
+        )
+    console.print(table)
+
+
+@motion_app.command("show", help=tr("cli.motion_show_help"))
+def motion_show(ctx: typer.Context, film_id: str) -> None:
+    """Show a motion film and its scenes."""
+    from .motion.models import MotionScript
+
+    conn = connect(_settings(ctx).db_path, check_same_thread=False)
+    try:
+        film = repo.get_motion_film(conn, film_id)
+    finally:
+        conn.close()
+    if film is None:
+        console.print(f"[red]{tr('api.motion_not_found')}[/red]")
+        raise typer.Exit(code=1)
+    console.print(
+        f"\n[bold]{film['title']}[/bold]  ({film['id']}) — {film['format']}, "
+        f"{float(film.get('duration_s') or 0):.1f} s, {_status(film['status'])}"
+    )
+    if film.get("error"):
+        console.print(f"[red]{film['error']}[/red]")
+    if film.get("output_path"):
+        console.print(f"{film['output_path']}")
+    raw = str(film.get("script") or "").strip()
+    if not raw:
+        return
+    try:
+        script = MotionScript.model_validate_json(raw)
+    except Exception as exc:
+        console.print(f"[red]{exc}[/red]")
+        return
+    console.print(
+        f"{script.palette.id} · {script.palette.ground} / {script.palette.ink} / "
+        f"{script.palette.accent} · {script.total_duration:.1f} s"
+    )
+    console.print(tr("cli.motion_scenes"))
+    table = Table()
+    table.add_column(tr("cli.col.id"))
+    table.add_column("template")
+    table.add_column(tr("cli.col.title"))
+    table.add_column(tr("cli.col.duration"), justify="right")
+    table.add_column("transition")
+    for scene in script.scenes:
+        text = scene.text or " · ".join(scene.lines) or scene.subtext
+        table.add_row(
+            scene.id,
+            scene.template,
+            text[:44],
+            f"{scene.duration:.1f} s",
+            scene.transition.type,
+        )
+    console.print(table)
+
+
+@motion_app.command("render", help=tr("cli.motion_render_help"))
+def motion_render(ctx: typer.Context, film_id: str) -> None:
+    """Render a motion film to MP4."""
+    from .worker import process_until_done
+
+    settings = _settings(ctx)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        film = repo.get_motion_film(conn, film_id)
+        if film is None:
+            console.print(f"[red]{tr('api.motion_not_found')}[/red]")
+            raise typer.Exit(code=1)
+        if not str(film.get("script") or "").strip():
+            console.print(f"[red]{tr('motion.script_missing')}[/red]")
+            raise typer.Exit(code=1)
+        repo.update_motion_film(
+            conn, film_id, status="rendering", stage=tr("worker.motion_queued"), progress=0.0
+        )
+        job = jobs.enqueue(conn, kind="motion_render", motion_id=film_id, payload={})
+    finally:
+        conn.close()
+    result = process_until_done(settings, job_id=job["id"])
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        film = repo.get_motion_film(conn, film_id) or film
+    finally:
+        conn.close()
+    if result["status"] != "done":
+        console.print(
+            f"[red]{tr('cli.failed', error=result.get('error') or tr('cli.unknown'))}[/red]"
+        )
+        raise typer.Exit(code=1)
+    console.print(
+        tr(
+            "cli.motion_rendered",
+            path=film.get("output_path") or "",
+            duration=float(film.get("duration") or 0),
+        )
+    )
+
+
+@motion_app.command("delete", help=tr("cli.motion_delete_help"))
+def motion_delete(ctx: typer.Context, film_id: str) -> None:
+    """Delete a motion film and its files."""
+    settings = _settings(ctx)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        film = repo.get_motion_film(conn, film_id)
+        if film is None:
+            console.print(f"[red]{tr('api.motion_not_found')}[/red]")
+            raise typer.Exit(code=1)
+        for key in ("output_path", "poster_path", "audio_path"):
+            value = film.get(key)
+            if value:
+                Path(value).unlink(missing_ok=True)
+        jobs.cancel_for_motion(conn, film_id)
+        repo.delete_motion_film(conn, film_id)
+    finally:
+        conn.close()
+    shutil.rmtree(settings.motion_dir / film_id, ignore_errors=True)
+    console.print(f"[green]{tr('cli.motion_deleted', id=film_id)}[/green]")
+
+
+def _exec_cinetic_tool(settings, module: str, args: list[str]) -> None:
+    """Exécute un script Cinetic vendu dans le paquet et propage le code de sortie."""
+    import subprocess
+    import sys
+
+    from .motion.custom import runner_env
+
+    module_name = {"fx-preview": "fx_preview"}.get(module, module)
+    result = subprocess.run(
+        [sys.executable, "-m", f"pehi.motion.cinetic.{module_name}", *args],
+        env=runner_env(),
+    )
+    if result.returncode != 0:
+        raise typer.Exit(code=result.returncode)
+
+
+def _film_output(settings, film_id: str, conn) -> tuple[Path, Path]:
+    film = repo.get_motion_film(conn, film_id)
+    if film is None:
+        console.print(f"[red]{tr('api.motion_not_found')}[/red]")
+        raise typer.Exit(code=1)
+    output = Path(film.get("output_path") or "")
+    if not output.is_absolute():
+        output = output.resolve()
+    if not output.is_file():
+        console.print(f"[red]{tr('cli.motion_render_missing')}[/red]")
+        raise typer.Exit(code=1)
+    review_dir = (settings.motion_dir / film_id / "review").resolve()
+    review_dir.mkdir(parents=True, exist_ok=True)
+    return output, review_dir
+
+
+@motion_app.command(
+    "tempo",
+    help=tr("cli.motion_tempo_help"),
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def motion_tempo(ctx: typer.Context, film_id: str) -> None:
+    """Pace review of the rendered film (tempo.py → pace.json)."""
+    settings = _settings(ctx)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        output, review_dir = _film_output(settings, film_id, conn)
+    finally:
+        conn.close()
+    extra = list(ctx.args)
+    args = [str(output)]
+    if "--out" not in extra:
+        args += ["--out", str(review_dir / "pace.json")]
+    _exec_cinetic_tool(settings, "tempo", args + extra)
+
+
+@motion_app.command(
+    "study",
+    help=tr("cli.motion_study_help"),
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def motion_study(ctx: typer.Context, film_id: str) -> None:
+    """Study the rendered film (study.py contact sheets / motion report)."""
+    settings = _settings(ctx)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        output, review_dir = _film_output(settings, film_id, conn)
+    finally:
+        conn.close()
+    extra = list(ctx.args)
+    args = [str(output)]
+    if "--out" not in extra:
+        args += ["--out", str(review_dir / "study")]
+    _exec_cinetic_tool(settings, "study", args + extra)
+
+
+@motion_app.command(
+    "review",
+    help=tr("cli.motion_review_help"),
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def motion_review(ctx: typer.Context, film_id: str) -> None:
+    """Inspect the rendered film (review.py export checks and sheets)."""
+    settings = _settings(ctx)
+    conn = connect(settings.db_path, check_same_thread=False)
+    try:
+        output, review_dir = _film_output(settings, film_id, conn)
+    finally:
+        conn.close()
+    extra = list(ctx.args)
+    args = [str(output)]
+    if "--out" not in extra:
+        args += ["--out", str(review_dir / "review")]
+    _exec_cinetic_tool(settings, "review", args + extra)
+
+
+def _passthrough(name: str, help_key: str):
+    def command(ctx: typer.Context) -> None:
+        _exec_cinetic_tool(_settings(ctx), name, list(ctx.args))
+
+    command.__name__ = f"motion_{name.replace('-', '_')}"
+    command.__doc__ = tr(help_key)
+    return motion_app.command(
+        name,
+        help=tr(help_key),
+        context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    )(command)
+
+
+motion_sound = _passthrough("sound", "cli.motion_sound_help")
+motion_rhythm = _passthrough("rhythm", "cli.motion_rhythm_help")
+motion_listen = _passthrough("listen", "cli.motion_listen_help")
+motion_fx_preview = _passthrough("fx-preview", "cli.motion_fx_help")
 
 
 def main() -> None:

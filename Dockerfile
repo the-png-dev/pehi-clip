@@ -24,12 +24,15 @@ RUN apt-get update \
         ffmpeg \
         ca-certificates \
         libglib2.0-0 \
+        libgl1 \
+        libegl1 \
+        libfontconfig1 \
         fonts-liberation \
         fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE THIRD_PARTY_NOTICES.md ./
 COPY src ./src
 COPY --from=web /src/web/dist ./src/pehi/web
 RUN pip install --no-cache-dir .

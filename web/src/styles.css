@@ -254,3 +254,14 @@
     animation: none;
   }
 }
+
+/* Studio Motion : entrée de page et aperçu de cadre sobres, sans mouvement imposé. */
+.motion-reveal {
+  animation: step-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-reveal {
+    animation: none;
+  }
+}

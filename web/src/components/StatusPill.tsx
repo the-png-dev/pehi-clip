@@ -6,6 +6,8 @@ const MAP: Record<string, { className: string; pulse?: boolean }> = {
   processing: { className: "text-amber border-amber/30 bg-amber/10", pulse: true },
   running: { className: "text-amber border-amber/30 bg-amber/10", pulse: true },
   rendering: { className: "text-amber border-amber/30 bg-amber/10", pulse: true },
+  planning: { className: "text-amber border-amber/30 bg-amber/10", pulse: true },
+  planned: { className: "text-amber border-amber/30 bg-amber/10" },
   ready: { className: "text-mint border-mint/30 bg-mint/10" },
   done: { className: "text-mint border-mint/30 bg-mint/10" },
   draft: { className: "text-muted border-line bg-raised" },

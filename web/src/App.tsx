@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, LayoutGrid, Plus, Settings2 } from "lucide-react";
+import { CalendarClock, Clapperboard, LayoutGrid, Plus, Settings2 } from "lucide-react";
 import { Link, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
@@ -9,6 +9,9 @@ import { api } from "./lib/api";
 import { cn } from "./lib/cn";
 import Dashboard from "./pages/Dashboard";
 import Editor from "./pages/Editor";
+import MotionPage from "./pages/Motion";
+import MotionFilm from "./pages/MotionFilm";
+import MotionNew from "./pages/MotionNew";
 import NewProject from "./pages/NewProject";
 import ProjectPage from "./pages/Project";
 import PublicationsPage from "./pages/Publications";
@@ -40,6 +43,7 @@ function Shell() {
   const nav = [
     { to: "/", label: t("nav.dashboard"), icon: LayoutGrid, end: true },
     { to: "/new", label: t("nav.new"), icon: Plus, end: false },
+    { to: "/motion", label: t("nav.motion"), icon: Clapperboard, end: false },
     { to: "/publications", label: t("nav.publications"), icon: CalendarClock, end: false },
     { to: "/settings", label: t("nav.settings"), icon: Settings2, end: false },
   ];
@@ -99,11 +103,11 @@ function Shell() {
       </aside>
 
       <div className="min-w-0">
-        <header className="sticky top-0 z-40 flex items-center justify-between border-b border-line-soft bg-canvas/85 px-5 py-3 backdrop-blur lg:hidden">
+        <header className="sticky top-0 z-40 flex items-center justify-between gap-2 border-b border-line-soft bg-canvas/85 px-4 py-3 backdrop-blur sm:px-5 lg:hidden">
           <Brand />
           <div className="flex items-center gap-2">
             <LanguageSwitcher className="hidden min-[380px]:inline-flex" />
-            <nav className="flex items-center gap-1">
+            <nav className="flex items-center gap-0 sm:gap-1">
               {nav.map((item) => (
                 <NavLink
                   key={item.to}
@@ -112,7 +116,7 @@ function Shell() {
                   aria-label={item.label}
                   className={({ isActive }) =>
                     cn(
-                      "grid h-9 w-9 place-items-center rounded-full transition-colors",
+                      "grid h-8 w-8 place-items-center rounded-full transition-colors sm:h-9 sm:w-9",
                       isActive ? "bg-raised text-text" : "text-dim hover:text-text",
                     )
                   }
@@ -157,6 +161,9 @@ export default function App() {
       <Route element={<Shell />}>
         <Route index element={<Dashboard />} />
         <Route path="new" element={<NewProject />} />
+        <Route path="motion" element={<MotionPage />} />
+        <Route path="motion/new" element={<MotionNew />} />
+        <Route path="motion/:motionId" element={<MotionFilm />} />
         <Route path="p/:projectId" element={<ProjectPage />} />
         <Route path="p/:projectId/clip/:clipId" element={<Editor />} />
         <Route path="publications" element={<PublicationsPage />} />

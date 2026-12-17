@@ -1,4 +1,6 @@
-.PHONY: setup api web build test lint check clean analyze docker wheel
+.PHONY: setup api web build test lint check clean analyze docker wheel site
+
+SITE_PORT ?= 8090
 
 setup:
 	uv sync --extra dev
@@ -9,6 +11,9 @@ api:
 
 web:
 	cd web && npm run dev
+
+site:
+	python3 -m http.server $(SITE_PORT) --directory site
 
 build:
 	cd web && npm run build

@@ -310,6 +310,92 @@ def delete_clip(conn, clip_id: str) -> None:
     conn.execute("DELETE FROM clips WHERE id = ?", (clip_id,))
 
 
+# ------------------------------------------------------------------ studio motion
+def create_motion_film(
+    conn,
+    *,
+    title: str,
+    brief: str,
+    context: str = "",
+    language: str = "en",
+    format: str = "16:9",
+    duration_s: float = 18.0,
+    fps: int = 30,
+    palette_id: str = "",
+    source_project_id: str = "",
+    mode: str = "cinetic",
+    brand: Any = "",
+    brand_kit_id: str = "",
+) -> dict:
+    motion_id = _id("mf")
+    stamp = now_iso()
+    conn.execute(
+        """INSERT INTO motion_films
+           (id, title, brief, context, language, format, duration_s, fps, palette_id,
+            source_project_id, mode, brand, brand_kit_id, status, stage, progress,
+            created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', '', 0, ?, ?)""",
+        (
+            motion_id,
+            title,
+            brief,
+            context,
+            language,
+            format,
+            duration_s,
+            fps,
+            palette_id,
+            source_project_id,
+            mode if mode in ("templates", "cinetic") else "cinetic",
+            brand if isinstance(brand, str) else _json(brand or {}),
+            brand_kit_id,
+            stamp,
+            stamp,
+        ),
+    )
+    return get_motion_film(conn, motion_id)  # type: ignore[return-value]
+
+
+def get_motion_film(conn, motion_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM motion_films WHERE id = ?", (motion_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_motion_films(conn, limit: int = 100) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM motion_films ORDER BY created_at DESC LIMIT ?", (limit,)
+    ).fetchall()
+    return rows_to_dicts(rows)
+
+
+MOTION_FIELDS = {
+    "title", "brief", "context", "language", "format", "duration_s", "fps",
+    "palette_id", "source_project_id", "mode", "script", "status", "stage",
+    "progress", "error", "audio_path", "output_path", "poster_path", "logo_path",
+    "duration", "rendered_at", "brand", "brand_kit_id",
+}
+
+
+def update_motion_film(conn, motion_id: str, **fields: Any) -> None:
+    clean = {key: value for key, value in fields.items() if key in MOTION_FIELDS}
+    if "script" in clean and not isinstance(clean["script"], str):
+        clean["script"] = _json(clean["script"])
+    if "brand" in clean and not isinstance(clean["brand"], str):
+        clean["brand"] = _json(clean["brand"])
+    if not clean:
+        return
+    clean["updated_at"] = now_iso()
+    assignments = ", ".join(f"{key} = ?" for key in clean)
+    conn.execute(
+        f"UPDATE motion_films SET {assignments} WHERE id = ?",
+        (*clean.values(), motion_id),
+    )
+
+
+def delete_motion_film(conn, motion_id: str) -> None:
+    conn.execute("DELETE FROM motion_films WHERE id = ?", (motion_id,))
+
+
 def insert_subtitles(conn, clip_id: str, lines: list[dict]) -> None:
     conn.execute("DELETE FROM subtitles WHERE clip_id = ?", (clip_id,))
     conn.execute("BEGIN")
@@ -506,3 +592,149 @@ def stats(conn) -> dict:
         """
     ).fetchone()
     return dict(row)
+
+
+# ------------------------------------------------------------------ médias motion
+def create_motion_asset(
+    conn,
+    *,
+    motion_id: str,
+    name: str,
+    kind: str,
+    filename: str,
+    path: str,
+    mime: str = "",
+    width: int = 0,
+    height: int = 0,
+    duration: float = 0.0,
+    size: int = 0,
+    source: str = "",
+    source_url: str = "",
+    license: str = "",
+    license_url: str = "",
+    author: str = "",
+    attribution: str = "",
+) -> dict:
+    asset_id = _id("ma")
+    conn.execute(
+        """INSERT INTO motion_assets
+           (id, motion_id, name, kind, filename, path, mime, width, height,
+            duration, size, source, source_url, license, license_url, author,
+            attribution, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            asset_id,
+            motion_id,
+            name,
+            kind,
+            filename,
+            path,
+            mime,
+            int(width),
+            int(height),
+            float(duration),
+            int(size),
+            source,
+            source_url,
+            license,
+            license_url,
+            author,
+            attribution,
+            now_iso(),
+        ),
+    )
+    return get_motion_asset(conn, asset_id)  # type: ignore[return-value]
+
+
+def get_motion_asset(conn, asset_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM motion_assets WHERE id = ?", (asset_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_motion_assets(conn, motion_id: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM motion_assets WHERE motion_id = ? ORDER BY created_at, id",
+        (motion_id,),
+    ).fetchall()
+    return rows_to_dicts(rows)
+
+
+def find_motion_asset_by_name(conn, motion_id: str, name: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM motion_assets WHERE motion_id = ? AND name = ?",
+        (motion_id, name),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_motion_asset(conn, asset_id: str) -> None:
+    conn.execute("DELETE FROM motion_assets WHERE id = ?", (asset_id,))
+
+
+# ------------------------------------------------------------- kits de marque
+def create_brand_kit(
+    conn,
+    *,
+    name: str,
+    brand: Any = None,
+    palette: Any = None,
+    font: str = "inter",
+    logo_path: str = "",
+) -> dict:
+    kit_id = _id("bk")
+    stamp = now_iso()
+    conn.execute(
+        """INSERT INTO motion_brand_kits
+           (id, name, brand, palette, font, logo_path, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            kit_id,
+            name,
+            brand if isinstance(brand, str) else _json(brand or {}),
+            palette if isinstance(palette, str) else _json(palette or {}),
+            font if font in ("inter", "geist") else "inter",
+            logo_path,
+            stamp,
+            stamp,
+        ),
+    )
+    return get_brand_kit(conn, kit_id)  # type: ignore[return-value]
+
+
+def get_brand_kit(conn, kit_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM motion_brand_kits WHERE id = ?", (kit_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def list_brand_kits(conn, limit: int = 100) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM motion_brand_kits ORDER BY updated_at DESC, created_at DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return rows_to_dicts(rows)
+
+
+KIT_FIELDS = {"name", "brand", "palette", "font", "logo_path"}
+
+
+def update_brand_kit(conn, kit_id: str, **fields: Any) -> None:
+    clean = {key: value for key, value in fields.items() if key in KIT_FIELDS}
+    for json_key in ("brand", "palette"):
+        if json_key in clean and not isinstance(clean[json_key], str):
+            clean[json_key] = _json(clean[json_key] or {})
+    if "font" in clean and clean["font"] not in ("inter", "geist"):
+        clean["font"] = "inter"
+    if not clean:
+        return
+    clean["updated_at"] = now_iso()
+    assignments = ", ".join(f"{key} = ?" for key in clean)
+    conn.execute(
+        f"UPDATE motion_brand_kits SET {assignments} WHERE id = ?",
+        (*clean.values(), kit_id),
+    )
+
+
+def delete_brand_kit(conn, kit_id: str) -> None:
+    conn.execute("DELETE FROM motion_brand_kits WHERE id = ?", (kit_id,))

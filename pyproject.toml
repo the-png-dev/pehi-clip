@@ -25,6 +25,9 @@ dependencies = [
     # PyAV 19 a retiré l'argument `metadata_errors` utilisé par faster-whisper ;
     # 16.x garde l'API et publie des wheels arm64 pour Python 3.12.
     "av>=15,<17",
+    "skia-python>=138",
+    "uharfbuzz>=0.44",
+    "scipy>=1.18.1",
 ]
 
 [project.optional-dependencies]
@@ -61,3 +64,5 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 "src/pehi/cli.py" = ["B008"]
 "src/pehi/api.py" = ["B008"]
+# Noyau adapté de Cinetic Studio : on garde le code amont tel quel.
+"src/pehi/motion/cinetic/*.py" = ["E741", "B905", "F401", "B023", "B007"]

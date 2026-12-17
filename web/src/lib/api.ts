@@ -121,10 +121,243 @@ export interface Clip {
   end_clock: string;
 }
 
+export type MotionTemplateId =
+  | "kinetic_title"
+  | "brand"
+  | "exchange"
+  | "roll"
+  | "stat"
+  | "passing_words"
+  | "end_card"
+  | "custom";
+
+export type MotionFontId = "inter" | "geist";
+
+export type MotionTransitionId =
+  | "cut"
+  | "resolution_cut"
+  | "bands"
+  | "seam"
+  | "matte"
+  | "rack";
+
+export type MotionGround = "auto" | "solid" | "grid" | "glow";
+
+export interface MotionPalette {
+  id: string;
+  ground: string;
+  ink: string;
+  accent: string;
+}
+
+export interface MotionTransition {
+  type: MotionTransitionId;
+  duration: number;
+}
+
+export interface MotionScene {
+  id: string;
+  template: MotionTemplateId;
+  duration: number;
+  text: string;
+  kicker: string;
+  subtext: string;
+  lines: string[];
+  emphasis: string[];
+  ground: MotionGround;
+  code?: string;
+  transition: MotionTransition;
+}
+
+export interface AudioCue {
+  asset: string;
+  at: number;
+  gain_db: number;
+  loop: boolean;
+}
+
+export interface MotionScript {
+  title: string;
+  logline: string;
+  language: string;
+  font: MotionFontId;
+  palette: MotionPalette;
+  audio: AudioCue[];
+  scenes: MotionScene[];
+}
+
+export type MotionStatus =
+  | "draft"
+  | "planning"
+  | "planned"
+  | "rendering"
+  | "ready"
+  | "failed";
+
+export interface BrandContext {
+  name: string;
+  baseline: string;
+  positioning: string;
+  audience: string;
+  tone: string;
+  proof_points: string[];
+  offers: string[];
+  cta: string;
+  legal: string;
+  website: string;
+  links: string[];
+}
+
+export interface BrandKit {
+  id: string;
+  name: string;
+  brand: BrandContext;
+  palette: Partial<MotionPalette>;
+  font: MotionFontId | string;
+  logo_url: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ResourceResult {
+  provider: "iconify" | "flaticon" | "openverse" | "wikimedia" | string;
+  id: string;
+  title: string;
+  kind: "icon" | "image" | string;
+  preview_url: string;
+  license: string;
+  license_url?: string;
+  author: string;
+  source_url: string;
+  attribution: string;
+  width?: number;
+  height?: number;
+}
+
+export interface MotionProviderInfo {
+  id: string;
+  kind: "icons" | "images" | string;
+  configured: boolean;
+}
+
+export interface MotionAsset {
+  id: string;
+  motion_id: string;
+  name: string;
+  kind: "image" | "video" | "audio" | string;
+  mime: string;
+  width: number;
+  height: number;
+  duration: number;
+  size: number;
+  source?: string;
+  source_url?: string;
+  license?: string;
+  license_url?: string;
+  author?: string;
+  attribution?: string;
+  created_at: string;
+  url: string;
+}
+
+export interface MotionFilm {
+  id: string;
+  title: string;
+  brief: string;
+  context: string;
+  language: string;
+  format: string;
+  duration_s: number;
+  fps: number;
+  palette_id: string;
+  source_project_id: string;
+  mode: "templates" | "cinetic";
+  brand: BrandContext;
+  brand_kit_id: string;
+  script: MotionScript | null;
+  status: MotionStatus;
+  stage: string;
+  progress: number;
+  error: string;
+  duration: number;
+  total_duration: number;
+  has_audio: boolean;
+  audio_url: string;
+  has_logo: boolean;
+  logo_url: string;
+  output_url: string;
+  poster_url: string;
+  created_at: string;
+  updated_at: string;
+  rendered_at: string;
+}
+
+export interface MotionFilmPayload {
+  film: MotionFilm;
+  job: Job | null;
+  assets: MotionAsset[];
+}
+
+export interface MotionTemplateInfo {
+  id: MotionTemplateId;
+  fields: string[];
+  min_duration: number;
+  max_duration: number;
+  label_key: string;
+  description_key: string;
+  label: string;
+  description: string;
+  example: Record<string, unknown>;
+}
+
+export interface MotionFormatInfo {
+  id: string;
+  width: number;
+  height: number;
+  label_key: string;
+  label: string;
+}
+
+export interface MotionPaletteInfo extends MotionPalette {
+  label_key?: string;
+  label: string;
+}
+
+export interface MotionTransitionInfo {
+  id: MotionTransitionId;
+  label_key: string;
+  label: string;
+}
+
+export interface MotionSettings {
+  formats: MotionFormatInfo[];
+  fps: number[];
+  palettes: MotionPaletteInfo[];
+  templates: MotionTemplateInfo[];
+  transitions: MotionTransitionInfo[];
+  grounds: MotionGround[];
+  fonts: { id: MotionFontId; label: string }[];
+  defaults: {
+    format: string;
+    fps: number;
+    duration_s: number;
+    min_duration_s: number;
+    max_duration_s: number;
+    min_scene_s?: number;
+    max_scene_s?: number;
+    max_scenes?: number;
+  };
+  max_audio_mb: number;
+  asset_max_mb?: number;
+  providers?: MotionProviderInfo[];
+  resources_enabled?: boolean;
+}
+
 export interface Job {
   id: string;
-  kind: "analyze" | "render" | "publish";
-  project_id: string;
+  kind: "analyze" | "render" | "publish" | "motion_plan" | "motion_render";
+  project_id: string | null;
+  motion_id?: string | null;
   clip_id: string;
   status: "queued" | "running" | "done" | "failed" | "cancelled";
   stage: string;
@@ -316,6 +549,7 @@ export interface AppSettings {
   max_moments: number;
   data_dir: string;
   defaults: { aspect: string; reframe: string; subtitle_preset: string; font: string };
+  motion: MotionSettings;
 }
 
 export interface DoctorPayload {
@@ -350,6 +584,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(detail);
   }
   return (await response.json()) as T;
+}
+
+async function requestText(path: string): Promise<string> {
+  const headers = new Headers();
+  headers.set("Accept-Language", getLocale());
+  const response = await fetch(`${BASE}${path}`, { headers });
+  if (!response.ok) {
+    let detail = `Error ${response.status}`;
+    try {
+      const data = await response.json();
+      if (typeof data?.detail === "string") detail = data.detail;
+    } catch {
+      /* non-JSON error */
+    }
+    throw new Error(detail);
+  }
+  return response.text();
 }
 
 export const api = {
@@ -458,4 +709,183 @@ export const api = {
       method: "DELETE",
     }),
   tiktokAuthUrl: () => request<{ url: string }>("/api/oauth/tiktok/start"),
+  motionFilms: () => request<{ films: MotionFilm[] }>("/api/motion"),
+  motionFilm: (id: string) => request<MotionFilmPayload>(`/api/motion/${id}`),
+  createMotion: (body: {
+    brief: string;
+    title?: string;
+    context?: string;
+    language?: string;
+    format: string;
+    duration_s: number;
+    fps: number;
+    palette_id?: string;
+    source_project_id?: string;
+    mode?: "templates" | "cinetic";
+    brand_kit_id?: string;
+    brand?: BrandContext | null;
+    auto_plan?: boolean;
+  }) =>
+    request<{ film: MotionFilm; job: Job | null }>("/api/motion", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  patchMotion: (
+    id: string,
+    body: Partial<{
+      title: string;
+      brief: string;
+      context: string;
+      format: string;
+      duration_s: number;
+      fps: number;
+      palette_id: string;
+      mode: "templates" | "cinetic";
+      brand: BrandContext;
+      script: MotionScript;
+    }>,
+  ) =>
+    request<MotionFilm>(`/api/motion/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  planMotion: (id: string, instruction = "") =>
+    request<MotionFilmPayload>(`/api/motion/${id}/plan`, {
+      method: "POST",
+      body: JSON.stringify({ instruction }),
+    }),
+  renderMotion: (id: string) =>
+    request<MotionFilmPayload>(`/api/motion/${id}/render`, { method: "POST" }),
+  deleteMotion: (id: string) =>
+    request<{ ok: boolean }>(`/api/motion/${id}`, { method: "DELETE" }),
+  uploadMotionAudio: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ film: MotionFilm }>(`/api/motion/${id}/audio`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  deleteMotionAudio: (id: string) =>
+    request<{ film: MotionFilm }>(`/api/motion/${id}/audio`, { method: "DELETE" }),
+  uploadMotionLogo: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ film: MotionFilm }>(`/api/motion/${id}/logo`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  deleteMotionLogo: (id: string) =>
+    request<{ film: MotionFilm }>(`/api/motion/${id}/logo`, { method: "DELETE" }),
+  uploadMotionAsset: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ film: MotionFilm; asset: MotionAsset; assets: MotionAsset[] }>(
+      `/api/motion/${id}/assets`,
+      { method: "POST", body: form },
+    );
+  },
+  deleteMotionAsset: (id: string, assetId: string) =>
+    request<{ film: MotionFilm; assets: MotionAsset[] }>(
+      `/api/motion/${id}/assets/${assetId}`,
+      { method: "DELETE" },
+    ),
+  motionPreviewUrl: (id: string, scene: number, t?: number) => {
+    const params = new URLSearchParams({ scene: String(scene), _: String(Date.now()) });
+    if (t !== undefined) params.set("t", String(t));
+    return `/api/motion/${id}/preview?${params.toString()}`;
+  },
+  searchMotionResources: (provider: string, q: string, limit = 12) => {
+    const params = new URLSearchParams({
+      provider,
+      q,
+      limit: String(limit),
+    });
+    return request<{ provider: string; query: string; results: ResourceResult[] }>(
+      `/api/motion/resources/search?${params.toString()}`,
+    );
+  },
+  importMotionResource: (
+    id: string,
+    body: { provider: string; id: string; color?: string; name?: string },
+  ) =>
+    request<{ film: MotionFilm; asset: MotionAsset; assets: MotionAsset[] }>(
+      `/api/motion/${id}/resources/import`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  importMotionAssetUrl: (id: string, body: { url: string; name?: string }) =>
+    request<{ film: MotionFilm; asset: MotionAsset; assets: MotionAsset[] }>(
+      `/api/motion/${id}/assets/from-url`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  autoMotionResources: (id: string, instruction = "") =>
+    request<{
+      film: MotionFilm;
+      requests: {
+        provider: string;
+        kind: string;
+        query: string;
+        name: string;
+        count: number;
+        color: string;
+      }[];
+      assets: MotionAsset[];
+      assets_all: MotionAsset[];
+      errors: string[];
+    }>(`/api/motion/${id}/resources/auto`, {
+      method: "POST",
+      body: JSON.stringify({ instruction }),
+    }),
+  motionCredits: (id: string) => requestText(`/api/motion/${id}/credits`),
+  updateMotionProviders: (body: {
+    flaticon_api_key?: string | null;
+    clear_flaticon_api_key?: boolean;
+  }) =>
+    request<{ motion: { providers: MotionProviderInfo[] } }>(
+      "/api/settings/motion-providers",
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  clearMotionProviders: () =>
+    request<{ motion: { providers: MotionProviderInfo[] } }>(
+      "/api/settings/motion-providers",
+      { method: "DELETE" },
+    ),
+  brandKits: () => request<{ kits: BrandKit[] }>("/api/brand-kits"),
+  createBrandKit: (body: {
+    name: string;
+    brand: BrandContext;
+    palette?: Partial<MotionPalette> | null;
+    font?: string;
+    logo_from_motion_id?: string;
+  }) =>
+    request<{ kit: BrandKit }>("/api/brand-kits", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  patchBrandKit: (
+    id: string,
+    body: Partial<{ name: string; brand: BrandContext; palette: Partial<MotionPalette>; font: string }>,
+  ) =>
+    request<{ kit: BrandKit }>(`/api/brand-kits/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteBrandKit: (id: string) =>
+    request<{ ok: boolean }>(`/api/brand-kits/${id}`, { method: "DELETE" }),
+  uploadBrandKitLogo: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ kit: BrandKit }>(`/api/brand-kits/${id}/logo`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  deleteBrandKitLogo: (id: string) =>
+    request<{ kit: BrandKit }>(`/api/brand-kits/${id}/logo`, { method: "DELETE" }),
+  applyBrandKit: (motionId: string, kitId: string) =>
+    request<{ film: MotionFilm; kit: BrandKit }>(
+      `/api/motion/${motionId}/brand-kit`,
+      { method: "POST", body: JSON.stringify({ kit_id: kitId }) },
+    ),
 };

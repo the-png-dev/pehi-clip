@@ -138,6 +138,25 @@ class Settings(BaseSettings):
     render_preset: str = "veryfast"
     allow_url_import: bool = True
 
+    # Studio Motion : films motion design autonomes (Skia + ffmpeg)
+    motion_fps: int = 30
+    motion_default_duration_s: float = 18.0
+    motion_min_duration_s: float = 4.0
+    motion_max_duration_s: float = 60.0
+    # Police TTF/OTF explicite ; vide = police Inter embarquée.
+    motion_font: str = ""
+    motion_audio_max_mb: int = 25
+    # Médias du film (images, vidéos, pistes audio)
+    motion_asset_max_mb: int = 100
+    # Durée max d'une scène custom (sous-processus)
+    motion_scene_timeout_s: int = 300
+    # Budget de sortie du directeur IA en mode Cinetic (code inclus)
+    motion_ai_max_tokens: int = 7000
+    # Clé API Flaticon (facultative) pour la recherche de ressources web
+    motion_flaticon_api_key: str = ""
+    # L'IA choisit et télécharge elle-même les ressources web utiles au film
+    motion_auto_resources: bool = True
+
     # ------------------------------------------------------------ publication
     # Client OAuth Google (scope youtube.upload). Une configuration enregistrée
     # depuis l'interface est prioritaire sur ces valeurs.
@@ -170,6 +189,14 @@ class Settings(BaseSettings):
         return self.data_dir / "cache"
 
     @property
+    def motion_dir(self) -> Path:
+        return self.data_dir / "motion"
+
+    @property
+    def brand_kits_dir(self) -> Path:
+        return self.data_dir / "brand_kits"
+
+    @property
     def models_dir(self) -> Path:
         return self.data_dir / "models"
 
@@ -191,6 +218,8 @@ class Settings(BaseSettings):
             self.data_dir,
             self.media_dir,
             self.clips_dir,
+            self.motion_dir,
+            self.brand_kits_dir,
             self.cache_dir,
             self.models_dir,
             self.transcripts_cache_dir,

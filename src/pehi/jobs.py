@@ -25,19 +25,22 @@ def enqueue(
     conn,
     *,
     kind: str,
-    project_id: str,
+    project_id: str | None = None,
+    motion_id: str = "",
     clip_id: str = "",
     payload: dict[str, Any] | None = None,
 ) -> dict:
     job_id = _id()
     conn.execute(
         """INSERT INTO jobs
-           (id, kind, project_id, clip_id, status, stage, message, payload, created_at)
-           VALUES (?, ?, ?, ?, 'queued', 'En attente', ?, ?, ?)""",
+           (id, kind, project_id, motion_id, clip_id, status, stage, message, payload,
+            created_at)
+           VALUES (?, ?, ?, ?, ?, 'queued', 'En attente', ?, ?, ?)""",
         (
             job_id,
             kind,
-            project_id,
+            project_id or None,
+            motion_id or None,
             clip_id,
             "Travail en file d'attente",
             json.dumps(payload or {}, ensure_ascii=False),
@@ -77,6 +80,47 @@ def latest_job(conn, project_id: str) -> dict | None:
     if job:
         job["payload"] = json.loads(job.get("payload") or "{}")
     return job
+
+
+def active_motion_job(conn, motion_id: str) -> dict | None:
+    row = conn.execute(
+        """SELECT * FROM jobs
+           WHERE motion_id = ? AND status IN ('queued', 'running')
+           ORDER BY created_at DESC LIMIT 1""",
+        (motion_id,),
+    ).fetchone()
+    job = row_to_dict(row)
+    if job:
+        job["payload"] = json.loads(job.get("payload") or "{}")
+    return job
+
+
+def latest_motion_job(conn, motion_id: str) -> dict | None:
+    row = conn.execute(
+        """SELECT * FROM jobs WHERE motion_id = ?
+           ORDER BY created_at DESC LIMIT 1""",
+        (motion_id,),
+    ).fetchone()
+    job = row_to_dict(row)
+    if job:
+        job["payload"] = json.loads(job.get("payload") or "{}")
+    return job
+
+
+def cancel_for_motion(conn, motion_id: str, *, kind: str | None = None) -> None:
+    """Annule les travaux en file d'un film motion (tous types ou un seul)."""
+    if kind is None:
+        conn.execute(
+            """UPDATE jobs SET status = 'cancelled', finished_at = ?, stage = 'Annulé'
+               WHERE motion_id = ? AND status = 'queued'""",
+            (now_iso(), motion_id),
+        )
+        return
+    conn.execute(
+        """UPDATE jobs SET status = 'cancelled', finished_at = ?, stage = 'Annulé'
+           WHERE motion_id = ? AND status = 'queued' AND kind = ?""",
+        (now_iso(), motion_id, kind),
+    )
 
 
 def claim_by_id(conn, job_id: str) -> dict | None:

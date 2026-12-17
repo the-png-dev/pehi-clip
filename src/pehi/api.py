@@ -7,12 +7,14 @@ lourds ne tournent jamais dans une requête : ils passent par la table `jobs`.
 
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
 import re
 import shutil
 import subprocess
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,6 +27,7 @@ from fastapi.responses import (
     FileResponse,
     JSONResponse,
     RedirectResponse,
+    Response,
     StreamingResponse,
 )
 
@@ -32,9 +35,24 @@ from . import __version__, ai_config, i18n, jobs, publications, repo, subtitle_e
 from .ai import AiClient
 from .config import Settings
 from .db import connect, init_db
-from .errors import PehiError
+from .errors import AiError, PehiError, RenderError
 from .models import Segment
-from .pipeline.ingest import grab_poster
+from .motion import assets as motion_assets
+from .motion import autoresources as motion_autoresources
+from .motion import context as motion_context_mod
+from .motion import models as motion_models
+from .motion import resources as motion_resources
+from .motion.catalog import (
+    FPS_OPTIONS,
+    format_catalog,
+    ground_catalog,
+    template_catalog,
+    transition_catalog,
+)
+from .motion.fonts import family_catalog as motion_font_catalog
+from .motion.palettes import PALETTES as MOTION_PALETTES
+from .motion.palettes import palette_catalog
+from .pipeline.ingest import ffprobe, grab_poster
 from .pipeline.reframe import TARGETS
 from .pipeline.subtitles import (
     ANIMATIONS,
@@ -47,13 +65,23 @@ from .pipeline.transcribe import probe_model
 from .schemas import (
     REFRAMES,
     AiSettingsPatch,
+    AutoResourcesRequest,
+    BrandKitApply,
+    BrandKitCreate,
+    BrandKitPatch,
     ClipCreate,
     ClipPatch,
     LanguagePatch,
     MomentPatch,
+    MotionCreate,
+    MotionPatch,
+    MotionPlanRequest,
+    MotionProviderSettingsPatch,
     PublicationCreate,
+    ResourceImport,
     SubtitlesPatch,
     TiktokSettingsPatch,
+    UrlAssetImport,
     YoutubeSettingsPatch,
 )
 from .util import fmt_timecode, free_disk_gb, to_utc_iso
@@ -65,6 +93,9 @@ VIDEO_SUFFIXES = {
     ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".flv",
     ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".wmv",
 }
+AUDIO_SUFFIXES = {".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac", ".opus"}
+LOGO_SUFFIXES = {".svg": "image/svg+xml", ".png": "image/png"}
+ASSET_SUFFIXES = motion_assets.ASSET_SUFFIXES
 CHUNK = 1024 * 1024
 
 
@@ -241,6 +272,119 @@ def create_app(
         data["end_clock"] = fmt_timecode(data["end_time"])
         return data
 
+    def motion_out(film: dict) -> dict:
+        data = dict(film)
+        raw_script = data.get("script") or ""
+        script_data = None
+        total = 0.0
+        if raw_script:
+            try:
+                script = (
+                    motion_models.MotionScript.model_validate_json(raw_script)
+                    if isinstance(raw_script, str)
+                    else motion_models.MotionScript.model_validate(raw_script)
+                )
+                script_data = script.model_dump()
+                total = script.total_duration
+            except Exception:
+                script_data = None
+        data["script"] = script_data
+        data["total_duration"] = round(total, 2)
+        raw_brand = film.get("brand") or "{}"
+        try:
+            brand_data = (
+                json.loads(raw_brand) if isinstance(raw_brand, str) else dict(raw_brand)
+            )
+        except Exception:
+            brand_data = {}
+        data["brand"] = brand_data if isinstance(brand_data, dict) else {}
+        data["has_audio"] = bool(film.get("audio_path"))
+        data["audio_url"] = f"/api/motion/{data['id']}/audio" if data["has_audio"] else ""
+        data.pop("audio_path", None)
+        data["has_logo"] = bool(film.get("logo_path"))
+        data["logo_url"] = f"/api/motion/{data['id']}/logo" if data["has_logo"] else ""
+        data.pop("logo_path", None)
+        ready = data.get("status") == "ready" and data.get("output_path")
+        data["output_url"] = f"/api/motion/{data['id']}/file" if ready else ""
+        data["poster_url"] = (
+            f"/api/motion/{data['id']}/poster" if data.get("poster_path") else ""
+        )
+        data.pop("output_path", None)
+        data.pop("poster_path", None)
+        return data
+
+    def motion_asset_out(asset: dict) -> dict:
+        data = dict(asset)
+        data["url"] = f"/api/motion/{data['motion_id']}/assets/{data['id']}"
+        data.pop("path", None)
+        data.pop("filename", None)
+        return data
+
+    def brand_kit_out(kit: dict) -> dict:
+        data = dict(kit)
+        for key in ("brand", "palette"):
+            raw = data.get(key)
+            try:
+                data[key] = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except Exception:
+                data[key] = {}
+        data["logo_url"] = (
+            f"/api/brand-kits/{data['id']}/logo" if data.get("logo_path") else ""
+        )
+        data.pop("logo_path", None)
+        return data
+
+    def _copy_kit_logo(settings_arg: Settings, kit: dict, motion_id: str) -> str:
+        source = Path(str(kit.get("logo_path") or ""))
+        if not source.is_file():
+            return ""
+        suffix = source.suffix.lower() or ".png"
+        folder = settings_arg.motion_dir / motion_id
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = folder / f"logo{suffix}"
+        shutil.copy2(source, destination)
+        return str(destination)
+
+    def _apply_kit_to_film(conn, film: dict, kit: dict) -> dict:
+        updates: dict[str, Any] = {
+            "brand": kit.get("brand") or "{}",
+            "brand_kit_id": kit.get("id") or "",
+            "error": "",
+        }
+        new_logo = _copy_kit_logo(settings, kit, film["id"])
+        if new_logo:
+            old = film.get("logo_path") or ""
+            if old and Path(old) != Path(new_logo):
+                _unlink(old)
+            updates["logo_path"] = new_logo
+        raw_script = str(film.get("script") or "").strip()
+        if raw_script:
+            try:
+                script = motion_models.MotionScript.model_validate_json(raw_script)
+                data = script.model_dump()
+                raw_palette = kit.get("palette")
+                try:
+                    palette_dict = (
+                        json.loads(raw_palette)
+                        if isinstance(raw_palette, str)
+                        else raw_palette
+                    )
+                except Exception:
+                    palette_dict = None
+                if palette_dict:
+                    data["palette"] = motion_models.MotionPalette.model_validate(
+                        palette_dict
+                    ).model_dump()
+                if kit.get("font") in ("inter", "geist"):
+                    data["font"] = kit["font"]
+                updates["script"] = motion_models.MotionScript.model_validate(data).model_dump()
+            except Exception:
+                pass
+        if film["status"] == "ready":
+            updates.update(status="planned", stage="", progress=0.0)
+        repo.update_motion_film(conn, film["id"], **updates)
+        return repo.get_motion_film(conn, film["id"]) or film
+
     def publication_out(publication: dict) -> dict:
         data = dict(publication)
         data["tags"] = list(data.get("tags") or [])
@@ -258,6 +402,12 @@ def create_app(
         if clip is None:
             raise HTTPException(404, i18n.tr("api.clip_not_found"))
         return clip
+
+    def require_motion(conn, motion_id: str) -> dict:
+        film = repo.get_motion_film(conn, motion_id)
+        if film is None:
+            raise HTTPException(404, i18n.tr("api.motion_not_found"))
+        return film
 
     def clip_segments(conn, project_id: str) -> list[Segment]:
         return [
@@ -330,6 +480,32 @@ def create_app(
                 "reframe": "auto",
                 "subtitle_preset": settings.subtitle_preset,
                 "font": settings.font_family,
+            },
+            "motion": {
+                "formats": format_catalog(),
+                "fps": list(FPS_OPTIONS),
+                "palettes": [
+                    {**item, "label": i18n.tr(f"motion.palette.{item['id']}.label")}
+                    for item in palette_catalog()
+                ],
+                "templates": template_catalog(),
+                "transitions": transition_catalog(),
+                "grounds": ground_catalog(),
+                "fonts": motion_font_catalog(),
+                "defaults": {
+                    "format": "16:9",
+                    "fps": settings.motion_fps if settings.motion_fps in FPS_OPTIONS else 30,
+                    "duration_s": settings.motion_default_duration_s,
+                    "min_duration_s": settings.motion_min_duration_s,
+                    "max_duration_s": settings.motion_max_duration_s,
+                    "min_scene_s": 0.5,
+                    "max_scene_s": 12.0,
+                    "max_scenes": 12,
+                },
+                "max_audio_mb": settings.motion_audio_max_mb,
+                "asset_max_mb": settings.motion_asset_max_mb,
+                "providers": motion_resources.provider_catalog(settings, conn),
+                "resources_enabled": True,
             },
         }
 
@@ -919,6 +1095,940 @@ def create_app(
         if not path.is_file():
             raise HTTPException(404, i18n.tr("api.no_thumbnail"))
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+    # -------------------------------------------------------------- studio motion
+    def _motion_title_from_brief(brief: str) -> str:
+        clean = " ".join(brief.split()).strip()
+        if len(clean) <= 64:
+            return clean or i18n.tr("api.motion_default_title")
+        cut = clean[:64].rsplit(" ", 1)[0]
+        return (cut or clean[:64]).rstrip(" ,.;:") + "…"
+
+    def _motion_duration_ok(value: float) -> bool:
+        return settings.motion_min_duration_s <= float(value) <= settings.motion_max_duration_s
+
+    @app.get("/api/motion")
+    def list_motion(limit: int = 100, conn=Depends(get_conn)) -> dict:
+        return {
+            "films": [motion_out(item) for item in repo.list_motion_films(conn, limit)]
+        }
+
+    @app.post("/api/motion", status_code=201)
+    def create_motion(body: MotionCreate, conn=Depends(get_conn)) -> dict:
+        if not _motion_duration_ok(body.duration_s):
+            raise HTTPException(
+                400,
+                i18n.tr(
+                    "schema.motion_bad_duration_range",
+                    min=f"{settings.motion_min_duration_s:.0f}",
+                    max=f"{settings.motion_max_duration_s:.0f}",
+                ),
+            )
+        if body.palette_id and body.palette_id not in MOTION_PALETTES:
+            raise HTTPException(
+                400, i18n.tr("schema.motion_unknown_palette", value=body.palette_id)
+            )
+        if body.source_project_id:
+            require_project(conn, body.source_project_id)
+        language = (
+            (body.language or "").strip().lower()[:8]
+            or i18n.get_ui_language(conn)
+            or "en"
+        )
+        kit = None
+        if body.brand_kit_id:
+            kit = repo.get_brand_kit(conn, body.brand_kit_id)
+            if kit is None:
+                raise HTTPException(404, i18n.tr("api.brand_kit_not_found"))
+        brand_value = (
+            body.brand.model_dump()
+            if body.brand is not None
+            else (kit.get("brand") if kit else "{}")
+        )
+        film = repo.create_motion_film(
+            conn,
+            title=(body.title or "").strip()[:120] or _motion_title_from_brief(body.brief),
+            brief=body.brief,
+            context=body.context,
+            language=language,
+            format=body.format,
+            duration_s=body.duration_s,
+            fps=body.fps,
+            palette_id=body.palette_id,
+            source_project_id=body.source_project_id,
+            mode=body.mode,
+            brand=brand_value,
+            brand_kit_id=body.brand_kit_id,
+        )
+        if kit is not None:
+            logo_path = _copy_kit_logo(settings, kit, film["id"])
+            if logo_path:
+                repo.update_motion_film(conn, film["id"], logo_path=logo_path)
+                film = repo.get_motion_film(conn, film["id"]) or film
+        job = None
+        if body.auto_plan:
+            repo.update_motion_film(
+                conn,
+                film["id"],
+                status="planning",
+                stage=i18n.tr("worker.motion_planning"),
+                progress=0.02,
+                error="",
+            )
+            job = jobs.enqueue(conn, kind="motion_plan", motion_id=film["id"], payload={})
+        film = repo.get_motion_film(conn, film["id"]) or film
+        return {"film": motion_out(film), "job": job}
+
+    @app.get("/api/motion/{motion_id}")
+    def get_motion(motion_id: str, conn=Depends(get_conn)) -> dict:
+        film = require_motion(conn, motion_id)
+        job = jobs.active_motion_job(conn, motion_id) or jobs.latest_motion_job(
+            conn, motion_id
+        )
+        return {
+            "film": motion_out(film),
+            "job": job,
+            "assets": [
+                motion_asset_out(asset)
+                for asset in repo.list_motion_assets(conn, motion_id)
+            ],
+        }
+
+    @app.patch("/api/motion/{motion_id}")
+    def patch_motion(
+        motion_id: str, body: MotionPatch, conn=Depends(get_conn)
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] in ("planning", "rendering"):
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        fields = body.model_dump(exclude_unset=True, exclude_none=True)
+        if not fields:
+            return motion_out(film)
+        if "duration_s" in fields and not _motion_duration_ok(fields["duration_s"]):
+            raise HTTPException(
+                400,
+                i18n.tr(
+                    "schema.motion_bad_duration_range",
+                    min=f"{settings.motion_min_duration_s:.0f}",
+                    max=f"{settings.motion_max_duration_s:.0f}",
+                ),
+            )
+        if "palette_id" in fields and fields["palette_id"] not in ("", *MOTION_PALETTES):
+            raise HTTPException(
+                400,
+                i18n.tr("schema.motion_unknown_palette", value=fields["palette_id"]),
+            )
+        if "script" in fields:
+            try:
+                script = motion_models.MotionScript.model_validate(fields["script"])
+            except Exception as exc:
+                raise HTTPException(
+                    422, i18n.tr("motion.script_invalid", detail=str(exc)[:240])
+                ) from exc
+            if script.total_duration > settings.motion_max_duration_s + 0.01:
+                raise HTTPException(
+                    400,
+                    i18n.tr(
+                        "schema.motion_total_too_long",
+                        max=f"{settings.motion_max_duration_s:.0f}",
+                    ),
+                )
+            if script.total_duration < settings.motion_min_duration_s - 0.01:
+                raise HTTPException(
+                    400,
+                    i18n.tr(
+                        "schema.motion_total_too_short",
+                        min=f"{settings.motion_min_duration_s:.0f}",
+                    ),
+                )
+            existing_assets = repo.list_motion_assets(conn, motion_id)
+            by_asset_id = {asset["id"]: asset for asset in existing_assets}
+            by_asset_name = {asset["name"]: asset for asset in existing_assets}
+            for cue in script.audio:
+                asset = by_asset_id.get(cue.asset) or by_asset_name.get(cue.asset)
+                if asset is None or asset.get("kind") != "audio":
+                    raise HTTPException(
+                        422,
+                        i18n.tr(
+                            "schema.motion_audio_asset_unknown", asset=cue.asset
+                        ),
+                    )
+            fields["script"] = script.model_dump()
+            if "palette_id" not in fields and script.palette.id in MOTION_PALETTES:
+                fields["palette_id"] = script.palette.id
+        changed_visual = any(
+            key in fields
+            for key in ("script", "format", "duration_s", "fps", "brief", "palette_id")
+        )
+        if changed_visual:
+            jobs.cancel_for_motion(conn, motion_id)
+            has_script = bool(fields.get("script") or film.get("script"))
+            fields.update(
+                status="planned" if has_script else "draft",
+                error="",
+                stage="",
+                progress=0.0,
+            )
+        repo.update_motion_film(conn, motion_id, **fields)
+        return motion_out(repo.get_motion_film(conn, motion_id) or film)
+
+    @app.post("/api/motion/{motion_id}/plan")
+    def plan_motion(
+        motion_id: str,
+        body: MotionPlanRequest | None = None,
+        conn=Depends(get_conn),
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] in ("planning", "rendering"):
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        instruction = body.instruction if body is not None else ""
+        jobs.cancel_for_motion(conn, motion_id)
+        repo.update_motion_film(
+            conn,
+            motion_id,
+            status="planning",
+            stage=i18n.tr("worker.motion_planning"),
+            progress=0.02,
+            error="",
+        )
+        job = jobs.enqueue(
+            conn,
+            kind="motion_plan",
+            motion_id=motion_id,
+            payload={"instruction": instruction},
+        )
+        return {
+            "film": motion_out(repo.get_motion_film(conn, motion_id) or film),
+            "job": job,
+        }
+
+    @app.post("/api/motion/{motion_id}/render")
+    def render_motion(motion_id: str, conn=Depends(get_conn)) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] in ("planning", "rendering"):
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        raw_script = str(film.get("script") or "").strip()
+        if not raw_script:
+            raise HTTPException(400, i18n.tr("motion.script_missing"))
+        try:
+            motion_models.MotionScript.model_validate_json(raw_script)
+        except Exception as exc:
+            raise HTTPException(
+                400, i18n.tr("motion.script_invalid", detail=str(exc)[:240])
+            ) from exc
+        jobs.cancel_for_motion(conn, motion_id, kind="motion_render")
+        repo.update_motion_film(
+            conn,
+            motion_id,
+            status="rendering",
+            stage=i18n.tr("worker.motion_queued"),
+            progress=0.0,
+            error="",
+        )
+        job = jobs.enqueue(conn, kind="motion_render", motion_id=motion_id, payload={})
+        return {
+            "film": motion_out(repo.get_motion_film(conn, motion_id) or film),
+            "job": job,
+        }
+
+    def _unique_asset_name(conn, motion_id: str, filename: str, suffix: str) -> str:
+        stem = re.sub(r"[^a-zA-Z0-9._-]+", "-", Path(filename).stem.strip()).strip("-_.").lower()
+        clean = (stem or "asset")[:44]
+        name = f"{clean}{suffix}"
+        counter = 2
+        while repo.find_motion_asset_by_name(conn, motion_id, name):
+            name = f"{clean}-{counter}{suffix}"
+            counter += 1
+        return name
+
+    @app.get("/api/motion/{motion_id}/assets")
+    def list_motion_asset_route(motion_id: str, conn=Depends(get_conn)) -> dict:
+        require_motion(conn, motion_id)
+        return {
+            "assets": [
+                motion_asset_out(asset)
+                for asset in repo.list_motion_assets(conn, motion_id)
+            ]
+        }
+
+    @app.post("/api/motion/{motion_id}/assets", status_code=201)
+    async def upload_motion_asset(
+        motion_id: str,
+        file: UploadFile = File(...),
+        conn=Depends(get_conn),
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        original = file.filename or "asset"
+        suffix = Path(original).suffix.lower()
+        if suffix not in ASSET_SUFFIXES:
+            raise HTTPException(
+                400, i18n.tr("api.unsupported_asset_format", suffix=suffix or "?")
+            )
+        kind, mime = ASSET_SUFFIXES[suffix]
+        limit = max(1, int(settings.motion_asset_max_mb)) * 1024 * 1024
+        folder = settings.motion_dir / motion_id / "assets"
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = folder / f"{uuid.uuid4().hex[:12]}{suffix}"
+        try:
+            written = 0
+            with destination.open("wb") as handle:
+                while chunk := await file.read(4 * CHUNK):
+                    written += len(chunk)
+                    if written > limit:
+                        raise HTTPException(
+                            413,
+                            i18n.tr(
+                                "api.asset_too_large",
+                                max=f"{int(settings.motion_asset_max_mb)}",
+                            ),
+                        )
+                    handle.write(chunk)
+            await file.close()
+            if written == 0:
+                raise HTTPException(400, i18n.tr("api.empty_file"))
+            width = height = 0
+            duration = 0.0
+            if kind == "image":
+                try:
+                    width, height = motion_assets.validate_image_bytes(
+                        destination.read_bytes(), suffix=suffix
+                    )
+                except Exception as exc:
+                    raise HTTPException(400, i18n.tr("api.asset_invalid")) from exc
+            else:
+                try:
+                    probed = ffprobe(destination)
+                except Exception as exc:
+                    raise HTTPException(400, i18n.tr("api.asset_invalid")) from exc
+                streams = probed.get("streams") or []
+                stream = next(
+                    (
+                        item
+                        for item in streams
+                        if item.get("codec_type") == kind
+                    ),
+                    None,
+                )
+                if stream is None:
+                    raise HTTPException(400, i18n.tr("api.asset_invalid"))
+                width = int(stream.get("width") or 0)
+                height = int(stream.get("height") or 0)
+                duration = float(
+                    (probed.get("format") or {}).get("duration")
+                    or stream.get("duration")
+                    or 0
+                )
+            name = _unique_asset_name(conn, motion_id, original, suffix)
+            asset = repo.create_motion_asset(
+                conn,
+                motion_id=motion_id,
+                name=name,
+                kind=kind,
+                filename=original[:160],
+                path=str(destination),
+                mime=mime,
+                width=width,
+                height=height,
+                duration=round(duration, 3),
+                size=written,
+                source="upload",
+            )
+            if film["status"] == "ready":
+                repo.update_motion_film(
+                    conn,
+                    motion_id,
+                    status="planned",
+                    stage="",
+                    progress=0.0,
+                    error="",
+                )
+            film = repo.get_motion_film(conn, motion_id) or film
+            return {
+                "film": motion_out(film),
+                "asset": motion_asset_out(asset),
+                "assets": [
+                    motion_asset_out(item)
+                    for item in repo.list_motion_assets(conn, motion_id)
+                ],
+            }
+        except HTTPException:
+            destination.unlink(missing_ok=True)
+            raise
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+
+    @app.get("/api/motion/{motion_id}/assets/{asset_id}")
+    def motion_asset_file(
+        motion_id: str,
+        asset_id: str,
+        request: Request,
+        conn=Depends(get_conn),
+    ) -> Any:
+        require_motion(conn, motion_id)
+        asset = repo.get_motion_asset(conn, asset_id)
+        if asset is None or asset.get("motion_id") != motion_id:
+            raise HTTPException(404, i18n.tr("api.asset_not_found"))
+        path = Path(asset.get("path") or "")
+        if not path.is_file():
+            raise HTTPException(404, i18n.tr("api.file_not_found"))
+        if asset["kind"] == "image":
+            return FileResponse(
+                path,
+                media_type=asset.get("mime") or "application/octet-stream",
+                headers={"Cache-Control": "no-store"},
+            )
+        return _range_response(path, request)
+
+    @app.delete("/api/motion/{motion_id}/assets/{asset_id}")
+    def delete_motion_asset_route(
+        motion_id: str, asset_id: str, conn=Depends(get_conn)
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        asset = repo.get_motion_asset(conn, asset_id)
+        if asset is None or asset.get("motion_id") != motion_id:
+            raise HTTPException(404, i18n.tr("api.asset_not_found"))
+        _unlink(asset.get("path"))
+        repo.delete_motion_asset(conn, asset_id)
+        updates: dict[str, Any] = {"error": ""}
+        raw_script = str(film.get("script") or "").strip()
+        if raw_script:
+            try:
+                payload = json.loads(raw_script)
+                cues = payload.get("audio") or []
+                kept = [
+                    cue
+                    for cue in cues
+                    if isinstance(cue, dict)
+                    and cue.get("asset") not in (asset_id, asset.get("name"))
+                ]
+                if len(kept) != len(cues):
+                    payload["audio"] = kept
+                    updates["script"] = payload
+            except Exception:
+                pass
+        if film["status"] == "ready":
+            updates.update(status="planned", stage="", progress=0.0)
+        repo.update_motion_film(conn, motion_id, **updates)
+        film = repo.get_motion_film(conn, motion_id) or film
+        return {
+            "film": motion_out(film),
+            "assets": [
+                motion_asset_out(item)
+                for item in repo.list_motion_assets(conn, motion_id)
+            ],
+        }
+
+    @app.get("/api/motion/{motion_id}/preview")
+    def motion_preview(
+        motion_id: str,
+        scene: int = 0,
+        t: float | None = None,
+        conn=Depends(get_conn),
+    ) -> Any:
+        from .motion import render as motion_render
+        from .motion.models import MotionScript
+
+        film = require_motion(conn, motion_id)
+        raw_script = str(film.get("script") or "").strip()
+        if not raw_script:
+            raise HTTPException(400, i18n.tr("motion.script_missing"))
+        try:
+            script = MotionScript.model_validate_json(raw_script)
+        except Exception as exc:
+            raise HTTPException(
+                400, i18n.tr("motion.script_invalid", detail=str(exc)[:200])
+            ) from exc
+        assets = repo.list_motion_assets(conn, motion_id)
+        try:
+            png = motion_render.render_preview(
+                settings,
+                film=film,
+                script=script,
+                scene_index=scene,
+                t=t,
+                assets=assets,
+            )
+        except RenderError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(400, i18n.tr("motion.preview_failed")) from exc
+        return Response(
+            content=png, media_type="image/png", headers={"Cache-Control": "no-store"}
+        )
+
+    # ------------------------------------------------------ ressources web & crédits
+    @app.get("/api/motion/resources/search")
+    def search_motion_resources(
+        provider: str = "iconify",
+        q: str = "",
+        limit: int = 12,
+        conn=Depends(get_conn),
+    ) -> dict:
+        try:
+            return motion_resources.search_resources(
+                settings, conn, provider=provider, query=q, limit=limit
+            )
+        except motion_resources.ResourceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/motion/{motion_id}/resources/import", status_code=201)
+    def import_motion_resource(
+        motion_id: str, body: ResourceImport, conn=Depends(get_conn)
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        max_bytes = max(1, int(settings.motion_asset_max_mb)) * 1024 * 1024
+        try:
+            payload = motion_resources.fetch_resource(
+                settings,
+                conn,
+                provider=body.provider,
+                resource_id=body.id,
+                color=body.color,
+                max_bytes=max_bytes,
+            )
+        except motion_resources.ResourceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        filename = body.name or payload["filename"]
+        if body.name and not Path(filename).suffix:
+            filename += Path(payload["filename"]).suffix
+        try:
+            asset = motion_assets.store_asset_bytes(
+                conn,
+                settings,
+                film,
+                data=payload["data"],
+                filename=filename,
+                meta={**payload["meta"], "mime": payload["mime"]},
+            )
+        except motion_assets.AssetError as exc:
+            raise HTTPException(400, i18n.tr("api.asset_invalid_detail", detail=str(exc)[:120])) from exc
+        film = repo.get_motion_film(conn, motion_id) or film
+        return {
+            "film": motion_out(film),
+            "asset": motion_asset_out(asset),
+            "assets": [
+                motion_asset_out(item)
+                for item in repo.list_motion_assets(conn, motion_id)
+            ],
+        }
+
+    @app.post("/api/motion/{motion_id}/assets/from-url", status_code=201)
+    def import_motion_asset_url(
+        motion_id: str, body: UrlAssetImport, conn=Depends(get_conn)
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        max_bytes = max(1, int(settings.motion_asset_max_mb)) * 1024 * 1024
+        try:
+            data, filename, mime = motion_resources.download_url_asset(
+                body.url, max_bytes=max_bytes
+            )
+        except motion_resources.ResourceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if body.name:
+            filename = body.name if Path(body.name).suffix else f"{body.name}{Path(filename).suffix}"
+        try:
+            asset = motion_assets.store_asset_bytes(
+                conn,
+                settings,
+                film,
+                data=data,
+                filename=filename,
+                meta={"source": "url", "source_url": body.url, "mime": mime},
+            )
+        except motion_assets.AssetError as exc:
+            raise HTTPException(400, i18n.tr("api.asset_invalid_detail", detail=str(exc)[:120])) from exc
+        film = repo.get_motion_film(conn, motion_id) or film
+        return {
+            "film": motion_out(film),
+            "asset": motion_asset_out(asset),
+            "assets": [
+                motion_asset_out(item)
+                for item in repo.list_motion_assets(conn, motion_id)
+            ],
+        }
+
+    @app.get("/api/motion/{motion_id}/credits")
+    def motion_credits(motion_id: str, conn=Depends(get_conn)) -> Any:
+        require_motion(conn, motion_id)
+        text = motion_resources.credits_text(
+            repo.list_motion_assets(conn, motion_id)
+        )
+        return Response(
+            content=text,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/motion/{motion_id}/resources/auto")
+    def auto_motion_resources(
+        motion_id: str, body: AutoResourcesRequest, conn=Depends(get_conn)
+    ) -> dict:
+        """L'IA choisit et importe elle-même les ressources web utiles au film."""
+        film = require_motion(conn, motion_id)
+        if film["status"] in ("planning", "rendering"):
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        context_text = str(film.get("context") or "").strip()
+        source_project_id = str(film.get("source_project_id") or "").strip()
+        if source_project_id:
+            extra = motion_context_mod.context_for_project(conn, source_project_id)
+            if extra:
+                context_text = (context_text + "\n\n" + extra).strip()
+        try:
+            result = motion_autoresources.auto_source_resources(
+                settings,
+                conn,
+                film,
+                context_text=context_text,
+                instruction=body.instruction,
+                assets=repo.list_motion_assets(conn, motion_id),
+            )
+        except motion_resources.ResourceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except AiError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        except PehiError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        film = repo.get_motion_film(conn, motion_id) or film
+        assets = repo.list_motion_assets(conn, motion_id)
+        return {
+            "film": motion_out(film),
+            "requests": result.get("requests") or [],
+            "assets": [motion_asset_out(item) for item in result.get("assets") or []],
+            "assets_all": [motion_asset_out(item) for item in assets],
+            "errors": result.get("errors") or [],
+        }
+
+    @app.put("/api/settings/motion-providers")
+    def update_motion_providers(
+        body: MotionProviderSettingsPatch, conn=Depends(get_conn)
+    ) -> dict:
+        if body.clear_flaticon_api_key:
+            motion_resources.clear_flaticon_key(conn)
+        elif body.flaticon_api_key is not None:
+            if body.flaticon_api_key.strip():
+                motion_resources.save_flaticon_key(conn, body.flaticon_api_key)
+            else:
+                motion_resources.clear_flaticon_key(conn)
+        return {"motion": {"providers": motion_resources.provider_catalog(settings, conn)}}
+
+    @app.delete("/api/settings/motion-providers")
+    def clear_motion_providers(conn=Depends(get_conn)) -> dict:
+        motion_resources.clear_flaticon_key(conn)
+        return {"motion": {"providers": motion_resources.provider_catalog(settings, conn)}}
+
+    # ------------------------------------------------------------ kits de marque
+    def require_kit(conn, kit_id: str) -> dict:
+        kit = repo.get_brand_kit(conn, kit_id)
+        if kit is None:
+            raise HTTPException(404, i18n.tr("api.brand_kit_not_found"))
+        return kit
+
+    @app.get("/api/brand-kits")
+    def list_brand_kits_route(limit: int = 100, conn=Depends(get_conn)) -> dict:
+        return {
+            "kits": [brand_kit_out(kit) for kit in repo.list_brand_kits(conn, limit)]
+        }
+
+    @app.post("/api/brand-kits", status_code=201)
+    def create_brand_kit_route(
+        body: BrandKitCreate, conn=Depends(get_conn)
+    ) -> dict:
+        kit = repo.create_brand_kit(
+            conn,
+            name=body.name,
+            brand=body.brand.model_dump(),
+            palette=body.palette.model_dump() if body.palette else {},
+            font=body.font,
+        )
+        if body.logo_from_motion_id:
+            film = require_motion(conn, body.logo_from_motion_id)
+            source = Path(str(film.get("logo_path") or ""))
+            if source.is_file():
+                folder = settings.brand_kits_dir / kit["id"]
+                folder.mkdir(parents=True, exist_ok=True)
+                dest = folder / f"logo{source.suffix.lower() or '.png'}"
+                shutil.copy2(source, dest)
+                repo.update_brand_kit(conn, kit["id"], logo_path=str(dest))
+                kit = repo.get_brand_kit(conn, kit["id"]) or kit
+        return {"kit": brand_kit_out(kit)}
+
+    @app.patch("/api/brand-kits/{kit_id}")
+    def patch_brand_kit_route(
+        kit_id: str, body: BrandKitPatch, conn=Depends(get_conn)
+    ) -> dict:
+        require_kit(conn, kit_id)
+        fields = body.model_dump(exclude_unset=True, exclude_none=True)
+        repo.update_brand_kit(conn, kit_id, **fields)
+        return {"kit": brand_kit_out(require_kit(conn, kit_id))}
+
+    @app.delete("/api/brand-kits/{kit_id}")
+    def delete_brand_kit_route(kit_id: str, conn=Depends(get_conn)) -> dict:
+        require_kit(conn, kit_id)
+        repo.delete_brand_kit(conn, kit_id)
+        shutil.rmtree(settings.brand_kits_dir / kit_id, ignore_errors=True)
+        return {"ok": True}
+
+    @app.post("/api/brand-kits/{kit_id}/logo")
+    async def upload_brand_kit_logo(
+        kit_id: str, file: UploadFile = File(...), conn=Depends(get_conn)
+    ) -> dict:
+        kit = require_kit(conn, kit_id)
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in LOGO_SUFFIXES:
+            raise HTTPException(
+                400, i18n.tr("api.unsupported_logo_format", suffix=suffix or "?")
+            )
+        limit = 2 * 1024 * 1024
+        chunks: list[bytes] = []
+        written = 0
+        while chunk := await file.read(64 * 1024):
+            written += len(chunk)
+            if written > limit:
+                raise HTTPException(413, i18n.tr("api.logo_too_large"))
+            chunks.append(chunk)
+        await file.close()
+        payload = b"".join(chunks)
+        if not payload:
+            raise HTTPException(400, i18n.tr("api.empty_file"))
+        if suffix == ".svg":
+            if "<svg" not in payload.decode("utf-8", errors="replace").lower():
+                raise HTTPException(400, i18n.tr("api.logo_invalid"))
+        elif not payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(400, i18n.tr("api.logo_invalid"))
+        folder = settings.brand_kits_dir / kit_id
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = folder / f"logo{suffix}"
+        previous = kit.get("logo_path") or ""
+        if previous and Path(previous) != destination:
+            _unlink(previous)
+        destination.write_bytes(payload)
+        repo.update_brand_kit(conn, kit_id, logo_path=str(destination))
+        return {"kit": brand_kit_out(require_kit(conn, kit_id))}
+
+    @app.delete("/api/brand-kits/{kit_id}/logo")
+    def delete_brand_kit_logo(kit_id: str, conn=Depends(get_conn)) -> dict:
+        kit = require_kit(conn, kit_id)
+        _unlink(kit.get("logo_path"))
+        repo.update_brand_kit(conn, kit_id, logo_path="")
+        return {"kit": brand_kit_out(require_kit(conn, kit_id))}
+
+    @app.get("/api/brand-kits/{kit_id}/logo")
+    def brand_kit_logo(kit_id: str, conn=Depends(get_conn)) -> Any:
+        kit = require_kit(conn, kit_id)
+        path = Path(str(kit.get("logo_path") or ""))
+        if not path.is_file():
+            raise HTTPException(404, i18n.tr("api.no_logo"))
+        media_type = LOGO_SUFFIXES.get(path.suffix.lower(), "application/octet-stream")
+        return FileResponse(
+            path, media_type=media_type, headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/api/motion/{motion_id}/brand-kit")
+    def apply_brand_kit_route(
+        motion_id: str, body: BrandKitApply, conn=Depends(get_conn)
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] in ("planning", "rendering"):
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        kit = require_kit(conn, body.kit_id)
+        film = _apply_kit_to_film(conn, film, kit)
+        return {"film": motion_out(film), "kit": brand_kit_out(kit)}
+
+    @app.post("/api/motion/{motion_id}/logo")
+    async def upload_motion_logo(
+        motion_id: str,
+        file: UploadFile = File(...),
+        conn=Depends(get_conn),
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in LOGO_SUFFIXES:
+            raise HTTPException(
+                400, i18n.tr("api.unsupported_logo_format", suffix=suffix or "?")
+            )
+        limit = 2 * 1024 * 1024
+        folder = settings.motion_dir / motion_id
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = folder / f"logo{suffix}"
+        try:
+            written = 0
+            chunks: list[bytes] = []
+            while chunk := await file.read(64 * 1024):
+                written += len(chunk)
+                if written > limit:
+                    raise HTTPException(413, i18n.tr("api.logo_too_large"))
+                chunks.append(chunk)
+            await file.close()
+            if written == 0:
+                raise HTTPException(400, i18n.tr("api.empty_file"))
+            payload = b"".join(chunks)
+            if suffix == ".svg":
+                try:
+                    text = payload.decode("utf-8", errors="replace").lower()
+                except Exception as exc:
+                    raise HTTPException(400, i18n.tr("api.logo_invalid")) from exc
+                if "<svg" not in text:
+                    raise HTTPException(400, i18n.tr("api.logo_invalid"))
+            elif not payload.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise HTTPException(400, i18n.tr("api.logo_invalid"))
+            destination.write_bytes(payload)
+        except HTTPException:
+            destination.unlink(missing_ok=True)
+            raise
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+        previous = film.get("logo_path") or ""
+        if previous and Path(previous) != destination:
+            _unlink(previous)
+        updates: dict[str, Any] = {"logo_path": str(destination), "error": ""}
+        if film["status"] == "ready":
+            updates.update(status="planned", stage="", progress=0.0)
+        repo.update_motion_film(conn, motion_id, **updates)
+        return {"film": motion_out(repo.get_motion_film(conn, motion_id) or film)}
+
+    @app.delete("/api/motion/{motion_id}/logo")
+    def delete_motion_logo(motion_id: str, conn=Depends(get_conn)) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        _unlink(film.get("logo_path"))
+        updates: dict[str, Any] = {"logo_path": "", "error": ""}
+        if film["status"] == "ready":
+            updates.update(status="planned", stage="", progress=0.0)
+        repo.update_motion_film(conn, motion_id, **updates)
+        return {"film": motion_out(repo.get_motion_film(conn, motion_id) or film)}
+
+    @app.get("/api/motion/{motion_id}/logo")
+    def motion_logo(motion_id: str, conn=Depends(get_conn)) -> Any:
+        film = require_motion(conn, motion_id)
+        path = Path(film.get("logo_path") or "")
+        if not path.is_file():
+            raise HTTPException(404, i18n.tr("api.no_logo"))
+        media_type = LOGO_SUFFIXES.get(path.suffix.lower(), "application/octet-stream")
+        return FileResponse(
+            path, media_type=media_type, headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/api/motion/{motion_id}/audio")
+    async def upload_motion_audio(
+        motion_id: str,
+        file: UploadFile = File(...),
+        conn=Depends(get_conn),
+    ) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in AUDIO_SUFFIXES:
+            raise HTTPException(
+                400, i18n.tr("api.unsupported_audio_format", suffix=suffix or "?")
+            )
+        limit = max(1, int(settings.motion_audio_max_mb)) * 1024 * 1024
+        folder = settings.motion_dir / motion_id
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = folder / f"music{suffix}"
+        previous = film.get("audio_path") or ""
+        try:
+            written = 0
+            with destination.open("wb") as handle:
+                while chunk := await file.read(4 * CHUNK):
+                    written += len(chunk)
+                    if written > limit:
+                        raise HTTPException(
+                            413,
+                            i18n.tr(
+                                "api.audio_too_large",
+                                max=f"{int(settings.motion_audio_max_mb)}",
+                            ),
+                        )
+                    handle.write(chunk)
+            await file.close()
+            if written == 0:
+                raise HTTPException(400, i18n.tr("api.empty_file"))
+            try:
+                probed = ffprobe(destination)
+            except Exception as exc:
+                raise HTTPException(400, i18n.tr("api.audio_invalid")) from exc
+            if not any(
+                stream.get("codec_type") == "audio"
+                for stream in (probed.get("streams") or [])
+            ):
+                raise HTTPException(400, i18n.tr("api.audio_invalid"))
+        except HTTPException:
+            destination.unlink(missing_ok=True)
+            raise
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+        if previous and Path(previous) != destination:
+            _unlink(previous)
+        updates: dict[str, Any] = {"audio_path": str(destination), "error": ""}
+        if film["status"] == "ready":
+            updates.update(status="planned", stage="", progress=0.0)
+        repo.update_motion_film(conn, motion_id, **updates)
+        return {"film": motion_out(repo.get_motion_film(conn, motion_id) or film)}
+
+    @app.delete("/api/motion/{motion_id}/audio")
+    def delete_motion_audio(motion_id: str, conn=Depends(get_conn)) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        _unlink(film.get("audio_path"))
+        updates: dict[str, Any] = {"audio_path": "", "error": ""}
+        if film["status"] == "ready":
+            updates.update(status="planned", stage="", progress=0.0)
+        repo.update_motion_film(conn, motion_id, **updates)
+        return {"film": motion_out(repo.get_motion_film(conn, motion_id) or film)}
+
+    @app.get("/api/motion/{motion_id}/audio")
+    def motion_audio(motion_id: str, request: Request, conn=Depends(get_conn)) -> Any:
+        film = require_motion(conn, motion_id)
+        path = Path(film.get("audio_path") or "")
+        if not path.is_file():
+            raise HTTPException(404, i18n.tr("api.no_audio"))
+        return _range_response(path, request)
+
+    @app.delete("/api/motion/{motion_id}")
+    def delete_motion(motion_id: str, conn=Depends(get_conn)) -> dict:
+        film = require_motion(conn, motion_id)
+        if film["status"] == "rendering":
+            raise HTTPException(409, i18n.tr("api.motion_busy"))
+        _unlink(film.get("output_path"))
+        _unlink(film.get("poster_path"))
+        jobs.cancel_for_motion(conn, motion_id)
+        repo.delete_motion_film(conn, motion_id)
+        shutil.rmtree(settings.motion_dir / motion_id, ignore_errors=True)
+        return {"ok": True}
+
+    @app.get("/api/motion/{motion_id}/file")
+    def motion_file(motion_id: str, request: Request, conn=Depends(get_conn)) -> Any:
+        film = require_motion(conn, motion_id)
+        path = Path(film.get("output_path") or "")
+        if film["status"] != "ready" or not path.is_file():
+            raise HTTPException(404, i18n.tr("api.clip_not_rendered"))
+        return _range_response(path, request)
+
+    @app.get("/api/motion/{motion_id}/poster")
+    def motion_poster(motion_id: str, conn=Depends(get_conn)) -> Any:
+        film = require_motion(conn, motion_id)
+        path = Path(film.get("poster_path") or "")
+        if not path.is_file():
+            raise HTTPException(404, i18n.tr("api.no_thumbnail"))
+        return FileResponse(
+            path, media_type="image/jpeg", headers={"Cache-Control": "no-store"}
+        )
 
     # ------------------------------------------------------------- publications
     @app.get("/api/publications")

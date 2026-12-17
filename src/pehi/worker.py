@@ -7,6 +7,7 @@ le processus de l'API (fil de fond, pratique en local) ou séparément
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -18,6 +19,11 @@ from .config import Settings
 from .db import connect
 from .errors import PehiError
 from .models import Segment
+from .motion import autoresources as motion_autoresources_mod
+from .motion import context as motion_context_mod
+from .motion import plan as motion_plan_mod
+from .motion import render as motion_render_mod
+from .motion.models import MotionScript
 from .pipeline import analyze as analyze_mod
 from .pipeline import ingest as ingest_mod
 from .pipeline import render as render_mod
@@ -237,6 +243,193 @@ class Worker:
         jobs.finish(self.conn, job["id"], status="done")
         log.info("publication %s traitée", (job.get("payload") or {}).get("publication_id"))
 
+    # -------------------------------------------------------------- studio motion
+    def run_motion_plan(self, job: dict) -> None:
+        motion_id = job.get("motion_id") or ""
+        film = repo.get_motion_film(self.conn, motion_id)
+        if film is None:
+            jobs.finish(
+                self.conn,
+                job["id"],
+                status="failed",
+                error=i18n.tr("worker.motion_deleted"),
+            )
+            return
+        payload = job.get("payload") or {}
+        instruction = str(payload.get("instruction") or "").strip()
+        repo.update_motion_film(
+            self.conn,
+            motion_id,
+            status="planning",
+            stage=i18n.tr("worker.motion_planning"),
+            progress=0.08,
+            error="",
+        )
+        self._job_progress(
+            job["id"], 0.08, i18n.tr("worker.motion_planning"), i18n.tr("worker.motion_planning")
+        )
+        context_text = str(film.get("context") or "").strip()
+        source_project_id = str(film.get("source_project_id") or "").strip()
+        if source_project_id:
+            extra = motion_context_mod.context_for_project(self.conn, source_project_id)
+            if extra:
+                context_text = (context_text + "\n\n" + extra).strip()
+        previous_script = str(film.get("script") or "")
+        ai_config = ai_config_mod.resolve(self.settings, self.conn)
+        assets = repo.list_motion_assets(self.conn, motion_id)
+        if self.settings.motion_auto_resources and ai_config.provider != "mock":
+            self._job_progress(
+                job["id"],
+                0.12,
+                i18n.tr("worker.motion_sourcing"),
+                i18n.tr("worker.motion_sourcing"),
+            )
+            try:
+                sourced = motion_autoresources_mod.auto_source_resources(
+                    self.settings,
+                    self.conn,
+                    film,
+                    context_text=context_text,
+                    instruction=instruction,
+                    assets=assets,
+                    ai_config=ai_config,
+                )
+                if sourced.get("assets"):
+                    assets = repo.list_motion_assets(self.conn, motion_id)
+                    film = repo.get_motion_film(self.conn, motion_id) or film
+                    log.info(
+                        "film motion %s : %d ressource(s) web ajoutée(s) par l'IA",
+                        motion_id,
+                        len(sourced["assets"]),
+                    )
+            except Exception as exc:  # la recherche web ne bloque jamais le plan
+                log.warning(
+                    "ressources web auto ignorées pour le film %s : %s", motion_id, exc
+                )
+        self._job_progress(
+            job["id"], 0.25, i18n.tr("worker.motion_planning"), i18n.tr("worker.motion_writing")
+        )
+        script = motion_plan_mod.plan_motion(
+            self.settings,
+            film=film,
+            context_text=context_text,
+            instruction=instruction,
+            ai_config=ai_config,
+            previous_script=previous_script,
+            assets=assets,
+        )
+        kit_id = str(film.get("brand_kit_id") or "").strip()
+        if kit_id:
+            kit = repo.get_brand_kit(self.conn, kit_id)
+            if kit:
+                try:
+                    data = script.model_dump()
+                    pal = kit.get("palette")
+                    parsed = json.loads(pal) if isinstance(pal, str) else pal
+                    if parsed:
+                        data["palette"] = parsed
+                    if kit.get("font") in ("inter", "geist"):
+                        data["font"] = kit["font"]
+                    script = MotionScript.model_validate(data)
+                except Exception as exc:
+                    log.warning("kit de marque %s non appliqué au script : %s", kit_id, exc)
+        repo.update_motion_film(
+            self.conn,
+            motion_id,
+            script=motion_plan_mod.script_to_json(script),
+            status="planned",
+            stage=i18n.tr("worker.motion_planned"),
+            progress=1.0,
+            error="",
+        )
+        jobs.finish(self.conn, job["id"], status="done")
+        log.info("film motion %s planifié (%d scènes, %.1fs)", motion_id, len(script.scenes), script.total_duration)
+
+    def run_motion_render(self, job: dict) -> None:
+        motion_id = job.get("motion_id") or ""
+        film = repo.get_motion_film(self.conn, motion_id)
+        if film is None:
+            jobs.finish(
+                self.conn,
+                job["id"],
+                status="failed",
+                error=i18n.tr("worker.motion_deleted"),
+            )
+            return
+        raw_script = str(film.get("script") or "").strip()
+        if not raw_script:
+            jobs.finish(
+                self.conn,
+                job["id"],
+                status="failed",
+                error=i18n.tr("motion.script_missing"),
+            )
+            repo.update_motion_film(
+                self.conn,
+                motion_id,
+                status="failed",
+                stage=i18n.tr("worker.failed"),
+                error=i18n.tr("motion.script_missing"),
+            )
+            return
+        try:
+            script = MotionScript.model_validate_json(raw_script)
+        except Exception as exc:
+            message = i18n.tr("motion.script_invalid", detail=str(exc)[:200])
+            jobs.finish(self.conn, job["id"], status="failed", error=message)
+            repo.update_motion_film(
+                self.conn,
+                motion_id,
+                status="failed",
+                stage=i18n.tr("worker.failed"),
+                error=message,
+            )
+            return
+
+        repo.update_motion_film(
+            self.conn,
+            motion_id,
+            status="rendering",
+            stage=i18n.tr("worker.motion_rendering"),
+            progress=0.01,
+            error="",
+        )
+        self._job_progress(
+            job["id"], 0.01, i18n.tr("worker.motion_rendering"), i18n.tr("worker.preparing")
+        )
+
+        def progress(ratio: float, message: str) -> None:
+            repo.update_motion_film(self.conn, motion_id, progress=ratio, stage=message)
+            self._job_progress(job["id"], ratio, message)
+
+        try:
+            result = motion_render_mod.render_motion(
+                self.settings,
+                film=film,
+                script=script,
+                audio_path=film.get("audio_path") or None,
+                assets=repo.list_motion_assets(self.conn, motion_id),
+                on_progress=progress,
+            )
+        except Exception:
+            repo.update_motion_film(self.conn, motion_id, status="failed")
+            raise
+
+        repo.update_motion_film(
+            self.conn,
+            motion_id,
+            status="ready",
+            stage=i18n.tr("worker.motion_ready"),
+            progress=1.0,
+            output_path=result["output_path"],
+            poster_path=result["poster_path"],
+            duration=result["duration"],
+            rendered_at=now_iso(),
+            error="",
+        )
+        jobs.finish(self.conn, job["id"], status="done")
+        log.info("film motion %s rendu en %.1f s", motion_id, result["duration"])
+
     # ------------------------------------------------------------------ boucle
     def process(self, job: dict) -> None:
         log.info("travail %s (%s) pour %s", job["id"], job["kind"], job["project_id"])
@@ -249,6 +442,10 @@ class Worker:
                     self.run_render(job)
                 elif job["kind"] == "publish":
                     self.run_publish(job)
+                elif job["kind"] == "motion_plan":
+                    self.run_motion_plan(job)
+                elif job["kind"] == "motion_render":
+                    self.run_motion_render(job)
                 else:
                     jobs.finish(
                         self.conn,
@@ -278,6 +475,14 @@ class Worker:
             )
         if job["kind"] == "render" and job.get("clip_id"):
             repo.update_clip(self.conn, job["clip_id"], status="failed", error=message[:800])
+        if job["kind"] in ("motion_plan", "motion_render") and job.get("motion_id"):
+            repo.update_motion_film(
+                self.conn,
+                job["motion_id"],
+                status="failed",
+                stage=i18n.tr("worker.failed"),
+                error=message[:800],
+            )
 
     def run_once(self) -> bool:
         with i18n.locale_scope(i18n.get_ui_language(self.conn)):

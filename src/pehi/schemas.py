@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -9,9 +10,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .config import CATEGORIES
 from .i18n import tr
+from .motion.catalog import FORMATS, FPS_OPTIONS
+from .motion.models import BrandContext, FontId, MotionPalette
 
 ASPECTS = ("9:16", "1:1", "16:9", "4:5")
 REFRAMES = ("auto", "center", "blur")
+MOTION_FORMATS = tuple(FORMATS)
 
 
 class LanguagePatch(BaseModel):
@@ -225,3 +229,220 @@ class PublicationCreate(BaseModel):
         else:
             self.publish_at = None
         return self
+
+
+class MotionCreate(BaseModel):
+    """Création d'un film motion : brief + cadrage, le plan IA suit en file."""
+
+    brief: str = Field(max_length=4000)
+    title: str = Field(default="", max_length=120)
+    context: str = Field(default="", max_length=12000)
+    language: str = ""
+    format: str = "16:9"
+    duration_s: float = 18.0
+    fps: int = 30
+    palette_id: str = ""
+    source_project_id: str = ""
+    mode: Literal["templates", "cinetic"] = "cinetic"
+    brand_kit_id: str = ""
+    brand: BrandContext | None = None
+    auto_plan: bool = True
+
+    @field_validator("brief")
+    @classmethod
+    def _brief(cls, value: str) -> str:
+        clean = " ".join((value or "").split())
+        if len(clean) < 20:
+            raise ValueError(tr("schema.motion_brief_short", min=20))
+        return clean
+
+    @field_validator("title", "palette_id", "source_project_id", "language")
+    @classmethod
+    def _clean(cls, value: str) -> str:
+        return (value or "").strip()
+
+    @field_validator("format")
+    @classmethod
+    def _format(cls, value: str) -> str:
+        if value not in FORMATS:
+            raise ValueError(tr("schema.unknown_format", value=value))
+        return value
+
+    @field_validator("fps")
+    @classmethod
+    def _fps(cls, value: int) -> int:
+        if value not in FPS_OPTIONS:
+            raise ValueError(tr("schema.motion_bad_fps"))
+        return value
+
+    @field_validator("duration_s")
+    @classmethod
+    def _duration(cls, value: float) -> float:
+        if not 2.0 <= float(value) <= 120.0:
+            raise ValueError(tr("schema.motion_bad_duration"))
+        return round(float(value), 2)
+
+
+class MotionPatch(BaseModel):
+    """Édition d'un film motion (paramètres ou script complet validé)."""
+
+    title: str | None = Field(default=None, max_length=120)
+    brief: str | None = Field(default=None, max_length=4000)
+    context: str | None = Field(default=None, max_length=12000)
+    format: str | None = None
+    duration_s: float | None = None
+    fps: int | None = None
+    palette_id: str | None = Field(default=None, max_length=24)
+    mode: Literal["templates", "cinetic"] | None = None
+    brand: BrandContext | None = None
+    script: dict[str, Any] | None = None
+
+    @field_validator("title", "palette_id", "context")
+    @classmethod
+    def _clean(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return " ".join(value.split()).strip()
+
+    @field_validator("brief")
+    @classmethod
+    def _brief(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = " ".join(value.split())
+        if len(clean) < 20:
+            raise ValueError(tr("schema.motion_brief_short", min=20))
+        return clean
+
+    @field_validator("format")
+    @classmethod
+    def _format(cls, value: str | None) -> str | None:
+        if value is not None and value not in FORMATS:
+            raise ValueError(tr("schema.unknown_format", value=value))
+        return value
+
+    @field_validator("fps")
+    @classmethod
+    def _fps(cls, value: int | None) -> int | None:
+        if value is not None and value not in FPS_OPTIONS:
+            raise ValueError(tr("schema.motion_bad_fps"))
+        return value
+
+    @field_validator("duration_s")
+    @classmethod
+    def _duration(cls, value: float | None) -> float | None:
+        if value is not None and not 2.0 <= float(value) <= 120.0:
+            raise ValueError(tr("schema.motion_bad_duration"))
+        return round(float(value), 2) if value is not None else None
+
+
+class MotionPlanRequest(BaseModel):
+    """Instruction de révision facultative pour régénérer le plan motion."""
+
+    instruction: str = Field(default="", max_length=600)
+
+    @field_validator("instruction")
+    @classmethod
+    def _instruction(cls, value: str) -> str:
+        return " ".join((value or "").split())
+
+
+class AutoResourcesRequest(BaseModel):
+    """Consigne facultative pour la recherche automatique de ressources web."""
+
+    instruction: str = Field(default="", max_length=600)
+
+    @field_validator("instruction")
+    @classmethod
+    def _instruction(cls, value: str) -> str:
+        return " ".join((value or "").split())
+
+
+class MotionProviderSettingsPatch(BaseModel):
+    """Clé API Flaticon (facultative) pour la recherche de ressources web."""
+
+    flaticon_api_key: str | None = Field(default=None, max_length=300)
+    clear_flaticon_api_key: bool = False
+
+    @field_validator("flaticon_api_key")
+    @classmethod
+    def _key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()
+
+
+class ResourceImport(BaseModel):
+    """Import d'une ressource web (icône ou image) dans les médias du film."""
+
+    provider: Literal["iconify", "flaticon", "openverse", "wikimedia"]
+    id: str = Field(min_length=1, max_length=240)
+    color: str = Field(default="", max_length=7)
+    name: str = Field(default="", max_length=160)
+
+    @field_validator("color")
+    @classmethod
+    def _color(cls, value: str) -> str:
+        raw = (value or "").strip()
+        if raw and not re.fullmatch(r"#[0-9a-fA-F]{6}", raw):
+            raise ValueError(tr("schema.motion_bad_color", value=raw[:16]))
+        return raw
+
+    @field_validator("name", "id")
+    @classmethod
+    def _clean(cls, value: str) -> str:
+        return (value or "").strip()
+
+
+class UrlAssetImport(BaseModel):
+    """Import direct d'une URL d'image/vidéo/audio (droits à vérifier par l'utilisateur)."""
+
+    url: str = Field(min_length=8, max_length=2000)
+    name: str = Field(default="", max_length=160)
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        return (value or "").strip()
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return (value or "").strip()
+
+
+class BrandKitCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    brand: BrandContext = Field(default_factory=BrandContext)
+    palette: MotionPalette | None = None
+    font: FontId = "inter"
+    logo_from_motion_id: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        clean = " ".join((value or "").split())
+        if not clean:
+            raise ValueError(tr("schema.title_required"))
+        return clean
+
+
+class BrandKitPatch(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    brand: BrandContext | None = None
+    palette: MotionPalette | None = None
+    font: FontId | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = " ".join(value.split())
+        if not clean:
+            raise ValueError(tr("schema.title_required"))
+        return clean
+
+
+class BrandKitApply(BaseModel):
+    kit_id: str = Field(min_length=1, max_length=80)

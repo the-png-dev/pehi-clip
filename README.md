@@ -34,6 +34,14 @@ start the render.
   reapplied on the next render, without retranscribing the video.
 - **YouTube and TikTok publishing**: OAuth, resumable upload, native `publishAt`
   on YouTube, a local scheduler and draft mode on TikTok.
+- **Motion Studio (full Cinetic Studio v3)**: a brief (plus an optional
+  transcript or source project) becomes an editable motion script — brand
+  lockup with your logo, kinetic titles, word exchanges, rolls, figures,
+  passing words, end cards, and **custom Python scenes written by the AI** with
+  the full Cinetic toolkit (Skia/HarfBuzz, OpenCV fx, camera/pose, motion,
+  rhythm/audio, study/tempo/review). Media assets (images, videos, audio),
+  multi-cue sound mixing, frame previews, brand fonts and editable colors/logo/
+  timing/transitions are available from the UI and API.
 - **Bilingual interface (English / French)** with an instant switcher; server
   messages, diagnostics, subtitles presets, and the CLI follow the same choice.
 - React interface: dashboard, import, moment cards, editor, settings.
@@ -232,6 +240,98 @@ of the default 10,000 daily units, so **≈ 6 clips/day**. A Google OAuth app in
 “test” mode expires its refresh token after 7 days; move it to production (or
 reconnect weekly).
 
+### 7. Motion Studio (AI motion design)
+
+Standalone, typography-led films generated from a brief. The AI director writes a
+JSON script (scenes, copy, emphasis, palette, transitions), the editor lets you
+change every field, and the renderer draws frames with Skia + HarfBuzz before
+piping them to ffmpeg. This sits beside the clip pipeline: existing clip renders
+are untouched.
+
+- **Brief & context**: title, brief (20–4000 chars), optional pasted
+  transcript/notes, or a Pehi-Clip source project (title, best moments,
+  transcript excerpt). Format `16:9` (1920×1080), `9:16` (1080×1920) or `1:1`
+  (1080×1080), 30 or 60 fps, target duration 4–60 s, curated palette (`midnight`,
+  `coral`, `sage`, `amber`, `ink`, `plum`) or auto, optional music upload.
+- **Templates**: `brand`, `kinetic_title`, `exchange`, `roll`, `stat`,
+  `passing_words`, `end_card` and **`custom`** — a Python scene run in an
+  isolated subprocess. `custom` defines optional `setup(ctx)` and
+  `render_frame(t, i, ctx)` returning an RGB frame; `ctx` exposes width/height/
+  fps/duration/palette, `ctx.assets["name"]`, `ctx.fonts["sans"]`,
+  `ctx.logo`, and the full Cinetic toolkit is importable (`from
+  pehi.motion.cinetic import lettering, kinetic, fx, stage, motion, rhythm,
+  sound, review, study…`). In **Cinetic** mode the AI may mix templates and
+  custom scenes; generated code is test-rendered and automatically repaired
+  with the AI on errors. **Templates** mode stays available for fast
+  typographic films.
+- **Brand context & kits**: a film carries a full brand profile (name, baseline,
+  positioning, audience, tone, proof points, offers, CTA, legal notice, website,
+  links) alongside palette, typography and logo. The AI receives it as
+  authoritative context and must not invent claims. The editor has two tabs —
+  **Edit** (media + scenes) and **Context & brand** (brief, transcript, brand
+  form, logo, palette, typography, kits). Brand kits (`motion_brand_kits`) are
+  reusable across films: create one from a film (logo included) or save the
+  current film as a kit, then apply it in one click or pick it when creating a
+  new film.
+- **Automatic AI sourcing**: while planning, the AI art director itself decides
+  which extra icons/photos would improve the film, queries the open providers,
+  downloads the best match and stores it with its license/attribution — the
+  user never has to pick icons. The script then sees the real asset names and
+  uses them in custom scenes. `POST /api/motion/{id}/resources/auto` (and the
+  **Auto (AI)** button in the media panel) runs the same selection on demand
+  for an existing film without regenerating its script; set
+  `MOTION_AUTO_RESOURCES=false` to disable automatic sourcing during planning.
+- **Web resources & credits**: search and import icons and images from the web
+  directly into the film's media library — **Iconify** and **Openverse** and
+  **Wikimedia Commons** need no key; **Flaticon** works with an optional API key
+  entered in the media panel (stored in `app_settings` or
+  `MOTION_FLATICON_API_KEY`, never returned by the API). Direct image/URL import
+  is guarded against SSRF (public http/https only, redirects revalidated, size
+  limit). Every imported asset keeps its source URL, author, license and
+  attribution; the panel can copy a ready-made credits sheet
+  (`GET /api/motion/{id}/credits`). You remain responsible for the rights of
+  anything you import.
+- **Assets & audio**: upload images, videos, audio and SFX (or import them from
+  the web) to the film's media library (`motion_assets`); custom scenes read
+  them through `ctx.assets`; audio cues (`asset`, `at`, `gain_db`, `loop`) are
+  mixed with the music bed in ffmpeg (`amix`, `delay`, `volume`, `loudnorm`).
+- **Transitions** (incoming scene): `cut`, `resolution_cut`, `bands`, `seam`,
+  `matte`, `rack`, with per-scene duration.
+- **Editing**: scene timeline (add, duplicate, reorder, delete, up to 12
+  scenes), template or Python code editor, kicker/text/subtext/lines/emphasis,
+  background (`auto`, `solid`, `grid`, `glow`), transition, palette swatches
+  and hex colors, typography (Inter or Geist + JetBrains Mono), logo
+  upload/removal (SVG or PNG), media library, audio cues, per-scene **frame
+  preview** (`GET /api/motion/{id}/preview`). Saving marks the film to
+  re-render; **Render** saves first if needed.
+- **Cinetic tools in CLI**: `pehi motion tempo|study|review <film>` wrap the
+  pace/study/export review tools on rendered films; `pehi motion sound`,
+  `rhythm`, `listen`, `fx-preview` pass through to the vendored Cinetic
+  programs (`sound.py suggest music …`, `rhythm.py`, `listen.py`,
+  `fx_preview.py`).
+- **Jobs & storage**: `motion_films` table, `motion_plan` and `motion_render`
+  jobs in the same SQLite queue/worker, `data/motion/<id>.mp4` + poster. The
+  **mock** provider writes a deterministic multi-scene script so the whole
+  studio works offline and in tests.
+- **CLI**:
+
+```bash
+uv run pehi motion create "Launch film for v2: one idea, said faster." \
+  --format 9:16 --duration 18 --palette coral --render
+uv run pehi motion list
+uv run pehi motion show <film>
+uv run pehi motion render <film>
+uv run pehi motion delete <film>
+```
+
+Rendering uses the bundled Inter or Geist + JetBrains Mono variable fonts
+(`MOTION_FONT` overrides them), `skia-python`, `uharfbuzz`, `scipy`,
+`opencv-python-headless` and `numpy` (prebuilt wheels; Docker installs the Skia
+runtime libraries). The full Cinetic Studio v3 toolkit, references and HTML
+tools under `src/pehi/motion/cinetic/` are adapted from
+[Cinetic Studio](https://github.com/Leonxlnx/cinetic) (MIT © 2026 Leonxlnx);
+see `THIRD_PARTY_NOTICES.md`.
+
 ## Interface
 
 ![Dashboard](docs/screenshots/tableau-de-bord.png)
@@ -244,8 +344,20 @@ reconnect weekly).
 | **New project** | File or link drop, title, spoken language |
 | **Project** | Progress, moment cards (score, category, quote, justification), filter, transcript, clips |
 | **Editor** | Cut points, format, framing, animated subtitles (preset, animation, halo, position, accent), line-by-line subtitle correction, preview, hook, watermark, render, download, **YouTube / TikTok publishing** |
+| **Motion** | AI motion-design films: brief, context/transcript, source project, format, duration, fps, palette, optional music |
+| **Motion film** | **Edit** (media library with web search/import + credits, scene timeline with template/code, copy, emphasis, duration, transition) and **Context & brand** (brief, transcript, brand profile, logo, palette, typography, kits) tabs; music, render progress, video preview, download, regenerate with an instruction |
 | **Publications** | Upcoming uploads, history, statuses, cancel/retry, by platform |
 | **Settings** | Interface language, AI, YouTube, TikTok, Whisper, editing, diagnostics, commands |
+
+## Landing page
+
+The marketing page lives in [`site/`](site/index.html): a standalone, dependency-free
+HTML/CSS/JS page (English / French, self-hosted fonts, no build step, ~120 KB of
+CSS + JS). Serve it locally with:
+
+```bash
+make site        # http://127.0.0.1:8090
+```
 
 ## CLI
 
@@ -257,6 +369,10 @@ uv run pehi show <project>                   # moments + clips
 uv run pehi render <project> --all --aspect 9:16
 uv run pehi render <project> --all --preset hormozi --animation bounce
 uv run pehi clips
+uv run pehi motion create "<brief>" --format 9:16 --duration 18 --palette coral --render
+uv run pehi motion list                      # motion films
+uv run pehi motion show <film>               # scenes and transitions
+uv run pehi motion render <film>             # render to MP4
 uv run pehi doctor                           # ffmpeg, AI, Whisper, disk
 uv run pehi clean [--all]                    # caches (and media)
 
@@ -290,6 +406,16 @@ uv run pehi --lang en list                   # English output
 | `YOUTUBE_CATEGORY_ID` | `22` | YouTube category (22 = People & Blogs) |
 | `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` | — | TikTok Login Kit client (or Settings → Publishing) |
 | `TIKTOK_REDIRECT_URI` | — | explicit TikTok redirect URI (HTTPS, tunnel…) |
+| `MOTION_FPS` | `30` | default Motion Studio frame rate (`30` or `60`) |
+| `MOTION_DEFAULT_DURATION_S` | `18` | default target duration |
+| `MOTION_MIN_DURATION_S` / `MOTION_MAX_DURATION_S` | `4` / `60` | duration bounds |
+| `MOTION_FONT` | — | explicit TTF/OTF path; empty = bundled Inter |
+| `MOTION_AUDIO_MAX_MB` | `25` | music upload limit |
+| `MOTION_ASSET_MAX_MB` | `100` | media asset upload limit (images, videos, audio) |
+| `MOTION_SCENE_TIMEOUT_S` | `300` | maximum runtime of a custom scene subprocess |
+| `MOTION_AI_MAX_TOKENS` | `7000` | AI output budget in Cinetic mode (custom code) |
+| `MOTION_FLATICON_API_KEY` | — | optional Flaticon API key for icon search (can also be entered in the media panel) |
+| `MOTION_AUTO_RESOURCES` | `true` | when planning, the AI chooses and fetches useful web icons/images automatically |
 | `DATA_DIR` / `DB_PATH` | `data` / `data/pehi.sqlite` | local storage |
 | `PEHI_LANG` | — | fallback language for the CLI and API (`en`/`fr`); otherwise the stored UI language |
 
@@ -333,6 +459,21 @@ src/pehi/
 ├─ jobs.py           atomic job queue
 ├─ worker.py         job execution, states, recovery
 ├─ models.py         Pydantic models (segment, criteria, moment)
+├─ motion/
+│  ├─ models.py      motion script, scenes, transitions, palette, fonts, audio cues
+│  ├─ plan.py        AI direction, normalization, custom-code repair loop
+│  ├─ mock.py        offline deterministic script
+│  ├─ templates.py   Skia scene templates (+ brand, logo, fonts)
+│  ├─ custom.py      custom scene test/preview helpers
+│  ├─ custom_runner.py  subprocess runner for Python scenes
+│  ├─ assets.py      media validation, storage, metadata/credits, unique names
+│  ├─ resources.py   web providers (Iconify/Openverse/Wikimedia/Flaticon), URL import, credits
+│  ├─ autoresources.py  AI chooses, downloads and credits useful web assets automatically
+│  ├─ fonts.py       Inter/Geist/JetBrains Mono loading
+│  ├─ prompts.py     brand-context-aware motion prompts
+│  ├─ transitions.py fx compositing between scenes
+│  ├─ render.py      Skia/custom frames → ffmpeg, audio mix, poster, preview
+│  └─ cinetic/       full Cinetic Studio v3 toolkit (MIT), refs, HTML tools
 ├─ ai/
 │  ├─ client.py      OpenAI-compatible: OpenCode Go, DeepSeek
 │  └─ mock.py        offline heuristic analysis

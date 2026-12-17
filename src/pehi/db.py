@@ -33,10 +33,82 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at    TEXT NOT NULL
 );
 
+-- Studio Motion : films motion design autonomes (brief → script IA → rendu).
+CREATE TABLE IF NOT EXISTS motion_films (
+    id                TEXT PRIMARY KEY,
+    title             TEXT NOT NULL,
+    brief             TEXT NOT NULL DEFAULT '',
+    context           TEXT NOT NULL DEFAULT '',
+    language          TEXT NOT NULL DEFAULT 'en',
+    format            TEXT NOT NULL DEFAULT '16:9',
+    duration_s        REAL NOT NULL DEFAULT 18,
+    fps               INTEGER NOT NULL DEFAULT 30,
+    palette_id        TEXT NOT NULL DEFAULT '',
+    source_project_id TEXT NOT NULL DEFAULT '',
+    mode              TEXT NOT NULL DEFAULT 'cinetic',
+    brand             TEXT NOT NULL DEFAULT '{}',
+    brand_kit_id      TEXT NOT NULL DEFAULT '',
+    script            TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'draft',
+    stage             TEXT NOT NULL DEFAULT '',
+    progress          REAL NOT NULL DEFAULT 0,
+    error             TEXT NOT NULL DEFAULT '',
+    audio_path        TEXT NOT NULL DEFAULT '',
+    output_path       TEXT NOT NULL DEFAULT '',
+    poster_path       TEXT NOT NULL DEFAULT '',
+    logo_path         TEXT NOT NULL DEFAULT '',
+    duration          REAL NOT NULL DEFAULT 0,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    rendered_at       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_motion_films_created
+    ON motion_films(created_at);
+
+-- Médias d'un film motion (images, vidéos, pistes audio/SFX).
+CREATE TABLE IF NOT EXISTS motion_assets (
+    id         TEXT PRIMARY KEY,
+    motion_id  TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    kind       TEXT NOT NULL DEFAULT 'file',
+    filename   TEXT NOT NULL DEFAULT '',
+    path       TEXT NOT NULL DEFAULT '',
+    mime       TEXT NOT NULL DEFAULT '',
+    width      INTEGER NOT NULL DEFAULT 0,
+    height     INTEGER NOT NULL DEFAULT 0,
+    duration   REAL NOT NULL DEFAULT 0,
+    size         INTEGER NOT NULL DEFAULT 0,
+    source       TEXT NOT NULL DEFAULT '',
+    source_url   TEXT NOT NULL DEFAULT '',
+    license      TEXT NOT NULL DEFAULT '',
+    license_url  TEXT NOT NULL DEFAULT '',
+    author       TEXT NOT NULL DEFAULT '',
+    attribution  TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    FOREIGN KEY (motion_id) REFERENCES motion_films(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_motion_assets_name
+    ON motion_assets(motion_id, name);
+CREATE INDEX IF NOT EXISTS idx_motion_assets_motion
+    ON motion_assets(motion_id, created_at);
+
+-- Kits de marque réutilisables (contexte + palette + police + logo).
+CREATE TABLE IF NOT EXISTS motion_brand_kits (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    brand      TEXT NOT NULL DEFAULT '{}',
+    palette    TEXT NOT NULL DEFAULT '{}',
+    font       TEXT NOT NULL DEFAULT 'inter',
+    logo_path  TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id          TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,
-    project_id  TEXT NOT NULL,
+    project_id  TEXT,
+    motion_id   TEXT,
     clip_id     TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'queued',
     stage       TEXT NOT NULL DEFAULT '',
@@ -48,7 +120,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at  TEXT NOT NULL,
     started_at  TEXT NOT NULL DEFAULT '',
     finished_at TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (motion_id) REFERENCES motion_films(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
 
@@ -176,7 +249,74 @@ MIGRATIONS: dict[str, dict[str, str]] = {
     "publications": {
         "delivery": "TEXT NOT NULL DEFAULT 'direct'",
     },
+    "motion_films": {
+        "logo_path": "TEXT NOT NULL DEFAULT ''",
+        "mode": "TEXT NOT NULL DEFAULT 'cinetic'",
+        "brand": "TEXT NOT NULL DEFAULT '{}'",
+        "brand_kit_id": "TEXT NOT NULL DEFAULT ''",
+    },
+    "motion_assets": {
+        "source": "TEXT NOT NULL DEFAULT ''",
+        "source_url": "TEXT NOT NULL DEFAULT ''",
+        "license": "TEXT NOT NULL DEFAULT ''",
+        "license_url": "TEXT NOT NULL DEFAULT ''",
+        "author": "TEXT NOT NULL DEFAULT ''",
+        "attribution": "TEXT NOT NULL DEFAULT ''",
+    },
 }
+
+
+JOBS_TABLE = """
+CREATE TABLE jobs_new (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    project_id  TEXT,
+    motion_id   TEXT,
+    clip_id     TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'queued',
+    stage       TEXT NOT NULL DEFAULT '',
+    progress    REAL NOT NULL DEFAULT 0,
+    message     TEXT NOT NULL DEFAULT '',
+    payload     TEXT NOT NULL DEFAULT '{}',
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    started_at  TEXT NOT NULL DEFAULT '',
+    finished_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (motion_id) REFERENCES motion_films(id) ON DELETE CASCADE
+)
+"""
+
+
+def _migrate_jobs(conn: sqlite3.Connection) -> None:
+    """Rend `project_id` nullable et ajoute `motion_id` aux bases existantes."""
+    columns = {row["name"]: row for row in conn.execute("PRAGMA table_info(jobs)")}
+    if "motion_id" in columns and columns["project_id"]["notnull"] == 0:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_motion ON jobs(motion_id, created_at)"
+        )
+        return
+    shared = [
+        "id", "kind", "project_id", "clip_id", "status", "stage", "progress",
+        "message", "payload", "attempts", "error", "created_at", "started_at",
+        "finished_at",
+    ]
+    present = [name for name in shared if name in columns]
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.execute("DROP TABLE IF EXISTS jobs_new")
+        conn.execute(JOBS_TABLE)
+        names = ", ".join(present)
+        conn.execute(f"INSERT INTO jobs_new ({names}) SELECT {names} FROM jobs")
+        conn.execute("DROP TABLE jobs")
+        conn.execute("ALTER TABLE jobs_new RENAME TO jobs")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_motion ON jobs(motion_id, created_at)"
+        )
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -185,6 +325,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         for name, definition in columns.items():
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+    _migrate_jobs(conn)
 
 
 def connect(path: Path | str, *, check_same_thread: bool = True) -> sqlite3.Connection:
